@@ -4,7 +4,8 @@ Runs on the PC only. Reads the testnet-only wallet key from
 ../secrets/testnet-wallet.txt (never printed, never leaves the PC),
 deploys the factories, creates a Launcher through the real Portal,
 launches with a MockUSD quote, trades to generate tax, dispatches it
-into VeilVault, opens an epoch and claims to a stealth address.
+into VeilVault and opens an epoch. It does not claim: the stealth claim
+is a separate step after the 1-day challenge period.
 
 Requires >= 0.01 tBNB for gas + the 0.005 salt-lock fee.
 Direct connection only: proxy env vars are stripped below.
@@ -28,7 +29,7 @@ PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000"
 GUARDIAN = "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000"
 MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
 V2_ROUTER = "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
-SALT = bytes.fromhex("52d8cce8484c7f507297e8af0f58faf29321273883d8c4f32c59e44c389627d4")  # v3, predicted token 0x...7777
+SALT = bytes.fromhex("775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c")  # v5, predicted token 0x...7777
 TARGET = 1600 * 10**18  # half pools (800 MockUSD clears $750 floor), half contributor buy
 OPERATOR = os.environ.get("VEIL_OPERATOR", "")  # must differ from creator; set on PC
 META_CID = os.environ.get("VEIL_META_CID", "bafkrei-veil-demo")  # real CID via Flap upload on PC; placeholder labelled

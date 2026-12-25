@@ -56,12 +56,20 @@ contract VeilVault {
     mapping(uint256 epochId => Epoch) public epochs;
     mapping(bytes32 nullifier => bool used) public nullifierUsed;
     bool private _locked;
+    // Appended storage (BUG-HUNT-5): one-time-use registries + challenge
+    // serialisation. Fresh deploys start empty; an upgraded live proxy does
+    // not backfill pre-upgrade claim history.
+    mapping(address ephemeral => bool used) public ephemeralClaimed;
+    mapping(address stealth => bool used) public stealthClaimed;
+    uint256 public challengeUntil;
 
     event RevenueSynced(uint256 delta, uint256 unallocated);
     event EpochOpened(uint256 indexed epochId, bytes32 root, bytes32 dataHash, uint256 denomination, uint256 leafCount, uint256 claimStart, uint256 deadline);
     event EpochVetoed(uint256 indexed epochId, uint256 returnedToUnallocated);
     event EpochClosed(uint256 indexed epochId, uint256 returnedToUnallocated);
     event Claimed(uint256 indexed epochId, address stealthRecipient, uint256 denomination);
+    event OperatorRotated(address indexed oldOperator, address indexed newOperator);
+    event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
 
     error NotOperator();
     error NotGuardian();
@@ -82,6 +90,9 @@ contract VeilVault {
     error TransferFailed();
     error Reentrant();
     error AlreadyInitialized();
+    error EphemeralReused();
+    error StealthReused();
+    error StealthNotFresh();
 
     modifier nonReentrant() {
         if (_locked) revert Reentrant();
@@ -99,6 +110,7 @@ contract VeilVault {
     function initialize(address taxToken_, address quoteToken_, address launcher_, address operator_, address guardian_, uint256 claimWindow_) external {
         if (initialized) revert AlreadyInitialized();
         if (taxToken_ == address(0) || launcher_ == address(0) || operator_ == address(0) || guardian_ == address(0)) revert ZeroAddress();
+        if (operator_ == guardian_ || operator_ == launcher_) revert InvalidEpochParams(); // veto check must be a different party
         if (claimWindow_ < 1 days || claimWindow_ > 90 days) revert InvalidEpochParams();
         initialized = true;
         taxToken = taxToken_;
@@ -122,7 +134,14 @@ contract VeilVault {
         if (bal > accounted) {
             delta = bal - accounted;
             accounted = bal;
-            unallocated += delta;
+            // Recovery first offsets any reserve shortfall: crediting the
+            // full delta to unallocated while reserveShortfall is still
+            // outstanding double-counts the recovered balance (phantom
+            // unallocated > accounted, inflating the % caps) and the later
+            // close/veto absorption would then write it off a second time.
+            uint256 absorbed = delta < reserveShortfall ? delta : reserveShortfall;
+            reserveShortfall -= absorbed;
+            unallocated += delta - absorbed;
             emit RevenueSynced(delta, unallocated);
         } else if (bal < accounted) {
             uint256 shortfall = accounted - bal;
@@ -154,6 +173,10 @@ contract VeilVault {
         returns (uint256 epochId)
     {
         if (msg.sender != operator) revert NotOperator();
+        // One epoch in challenge at a time: the guardian reviews a single
+        // leaf list per challenge period, so a compromised/griefing
+        // operator cannot flood vetoes or hide a rug epoch in a batch.
+        if (block.timestamp < challengeUntil) revert EpochInChallenge(epochCount, challengeUntil);
         if (root == bytes32(0) || dataHash == bytes32(0)) revert InvalidEpochParams();
         if (leafCount < MIN_LEAVES) revert AnonymitySetTooSmall(leafCount);
         if (!isStandardDenomination(denomination)) revert NonStandardDenomination(denomination);
@@ -174,6 +197,7 @@ contract VeilVault {
         uint256 claimStart = block.timestamp + CHALLENGE_PERIOD;
         uint256 deadline = claimStart + claimWindow;
         epochs[epochId] = Epoch(root, dataHash, denomination, leafCount, 0, claimStart, deadline, false);
+        challengeUntil = claimStart;
         emit EpochOpened(epochId, root, dataHash, denomination, leafCount, claimStart, deadline);
     }
 
@@ -185,7 +209,15 @@ contract VeilVault {
         if (block.timestamp >= e.claimStart) revert EpochStillOpen(epochId);
         _sync();
         e.closed = true;
+        if (e.claimStart == challengeUntil) challengeUntil = 0; // veto frees the slot
         uint256 returned = e.denomination * e.leafCount;
+        // A vetoed epoch paid nobody: restore its rolling-window quota so a
+        // corrected epoch can re-open, but only if this epoch's budget was
+        // counted in the still-current window (opened at/after windowStart).
+        uint256 openedAt = e.claimStart - CHALLENGE_PERIOD;
+        if (openedAt >= windowStart && block.timestamp < windowStart + WINDOW) {
+            windowSpent -= returned;
+        }
         uint256 absorbed = returned < reserveShortfall ? returned : reserveShortfall;
         reserveShortfall -= absorbed;
         returned -= absorbed;
@@ -239,8 +271,21 @@ contract VeilVault {
         if (nullifierUsed[nullifier]) revert NullifierUsed();
         if (!_verifyProof(e.root, leafOf(epochId, ephemeral), proof)) revert InvalidProof();
         if (_recover(claimDigest(epochId, stealthRecipient), signature) != ephemeral) revert InvalidSignature();
+        // One-time-use enforcement (privacy is the product): claim calldata
+        // reveals the ephemeral in clear, so reusing an ephemeral across
+        // epochs or paying a previously paid stealth address links claims
+        // with certainty. Paying the ephemeral/operator/guardian/launcher/
+        // vault itself is never a fresh stealth recipient.
+        if (ephemeralClaimed[ephemeral]) revert EphemeralReused();
+        if (stealthClaimed[stealthRecipient]) revert StealthReused();
+        if (
+            stealthRecipient == ephemeral || stealthRecipient == operator || stealthRecipient == guardian
+                || stealthRecipient == launcher || stealthRecipient == address(this)
+        ) revert StealthNotFresh();
         if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
         nullifierUsed[nullifier] = true;
+        ephemeralClaimed[ephemeral] = true;
+        stealthClaimed[stealthRecipient] = true;
         e.claimedCount += 1;
         totalClaimed += e.denomination;
         accounted -= e.denomination;
@@ -280,6 +325,30 @@ contract VeilVault {
         return ecrecover(digest, v, r, s);
     }
 
+    /// @notice Guardian rotates a lost/compromised operator. Guardian is
+    ///         already the trust root (veto + beacon upgrade), so this adds
+    ///         no new trust; without it a lost operator key locks all tax
+    ///         revenue forever (guardian cannot open epochs by design).
+    function rotateOperator(address newOperator) external {
+        if (msg.sender != guardian) revert NotGuardian();
+        if (newOperator == address(0) || newOperator == guardian || newOperator == launcher || newOperator == operator) {
+            revert InvalidEpochParams();
+        }
+        emit OperatorRotated(operator, newOperator);
+        operator = newOperator;
+    }
+
+    /// @notice Guardian rotates itself (key hygiene / move to multisig).
+    ///         Same trust argument as rotateOperator.
+    function rotateGuardian(address newGuardian) external {
+        if (msg.sender != guardian) revert NotGuardian();
+        if (newGuardian == address(0) || newGuardian == operator || newGuardian == launcher || newGuardian == guardian) {
+            revert InvalidEpochParams();
+        }
+        emit GuardianRotated(guardian, newGuardian);
+        guardian = newGuardian;
+    }
+
     function description() external view returns (string memory) {
         return string.concat(
             "VeilVault: 90% of tax revenue routes here (10% burned); all of it funds uniform-denomination ",
@@ -307,7 +376,7 @@ contract VeilVault {
         schema.vaultType = "VeilVault";
         schema.description =
             "Privacy reward epochs: claim a uniform standard denomination to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.";
-        schema.methods = new VaultMethodSchema[](8);
+        schema.methods = new VaultMethodSchema[](10);
         VaultMethodSchema memory m;
         m.name = "claim"; m.description = "Claim one epoch denomination to a stealth recipient (relayer-friendly).";
         m.inputs = new FieldDescriptor[](5);
@@ -340,6 +409,12 @@ contract VeilVault {
         m.inputs[1] = FieldDescriptor("ephemeral", "address", "Ephemeral key", 0);
         schema.methods[6] = m;
         schema.methods[7] = _simple("unallocated", "Revenue not reserved for an epoch.", false, 0);
+        m = _simple("rotateOperator", "Guardian: rotate a lost/compromised operator.", true, 1);
+        m.inputs[0] = FieldDescriptor("newOperator", "address", "New operator", 0);
+        schema.methods[8] = m;
+        m = _simple("rotateGuardian", "Guardian: rotate guardian (e.g. to multisig).", true, 1);
+        m.inputs[0] = FieldDescriptor("newGuardian", "address", "New guardian", 0);
+        schema.methods[9] = m;
     }
 
     function _simple(string memory name, string memory desc, bool write, uint256 nInputs)

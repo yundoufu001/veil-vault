@@ -58,7 +58,7 @@ contract VeilLauncherFactory {
         if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET) revert TargetOutOfRange(c.targetRaise);
         if (c.saleDays == 0 || c.saleDays > MAX_SALE_DAYS) revert DurationOutOfRange(c.saleDays);
         if (c.claimDays == 0 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays);
-        if (c.operator == address(0) || c.operator == creator) revert InvalidData();
+        if (c.operator == address(0) || c.operator == creator || c.operator == guardian) revert InvalidData();
         _precheck(c);
         bytes memory init = abi.encodeCall(VeilLauncher.initialize, (hub, creator, guardian, pairedVaultFactory, c));
         launcher = address(new VeilBeaconProxy{value: msg.value, salt: keccak256(abi.encode(creator, c.saltHex))}(address(beacon), init));
@@ -172,7 +172,7 @@ contract VeilVaultFactory {
             abi.decode(vaultData, (address, address, uint256, address));
         if (quoteToken != p.quoteToken) revert InvalidVaultData();
         if (namedLauncher != creator) revert VaultDataLauncherMismatch(creator, namedLauncher);
-        if (operator == address(0) || claimWindow < 1 days || claimWindow > 90 days) revert InvalidVaultData();
+        if (operator == address(0) || operator == guardian || operator == creator || claimWindow < 1 days || claimWindow > 90 days) revert InvalidVaultData();
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));
         emit VeilVaultCreated(vault, token, creator);

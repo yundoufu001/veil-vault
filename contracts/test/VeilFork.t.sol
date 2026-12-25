@@ -89,7 +89,7 @@ contract VeilForkTest {
         c.name = "VeilVault Demo";
         c.symbol = "VEIL";
         c.meta = "bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq";
-        c.saltHex = "0x52d8cce8484c7f507297e8af0f58faf29321273883d8c4f32c59e44c389627d4";
+        c.saltHex = "0x775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c";
         c.targetRaise = 1600 ether; // half pools: 800 MockUSD clears $750 floor; half contributor buy
         c.saleDays = 1;
         c.claimDays = 7;

@@ -93,7 +93,7 @@ contract VeilLauncher {
     function initialize(address hub_, address creator_, address guardian_, address vaultFactory_, VeilConfig memory c) external payable {
         if (initialized) revert AlreadyInitialized();
         if (hub_ == address(0) || creator_ == address(0) || guardian_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
-        if (c.operator == address(0) || c.operator == creator_) revert InvalidConfig(); // operator != creator
+        if (c.operator == address(0) || c.operator == creator_ || c.operator == guardian_) revert InvalidConfig(); // operator != creator/guardian
         if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
         bytes32 salt = _parseSalt(c.saltHex);
@@ -168,6 +168,7 @@ contract VeilLauncher {
 
     /// @notice Independent launch retry once the target is met.
     function launch() external {
+        if (launching) revert LaunchInProgress();
         if (launched || cancelled || raised != targetRaise) revert SaleClosed();
         _launch();
     }
@@ -175,12 +176,14 @@ contract VeilLauncher {
     /// @notice Creator/guardian early cancellation before launch; full refunds.
     function cancel() external {
         if (msg.sender != creator && msg.sender != guardian) revert NotCreatorOrGuardian();
+        if (launching) revert LaunchInProgress();
         if (launched || cancelled) revert SaleClosed();
         cancelled = true;
         emit Cancelled(msg.sender);
     }
 
     function refund() external {
+        if (launching) revert LaunchInProgress();
         if (launched || (!cancelled && block.timestamp < saleDeadline)) revert RefundUnavailable();
         uint256 amount = contributions[msg.sender];
         if (amount == 0) revert NothingToRefund();
@@ -203,6 +206,7 @@ contract VeilLauncher {
     }
 
     function claimContributor() external {
+        if (launching) revert LaunchInProgress();
         if (!launched) revert NotLaunched();
         if (contributorClaimed[msg.sender]) revert AlreadyClaimed();
         uint256 amount = contributorAllocation(msg.sender);
@@ -213,6 +217,7 @@ contract VeilLauncher {
     }
 
     function _launch() private {
+        if (launching || launched || cancelled) revert LaunchInProgress();
         CreateTaxTokenParams memory p;
         p.name = name;
         p.symbol = symbol;
@@ -246,6 +251,7 @@ contract VeilLauncher {
         buy.permitData = "";
 
         launching = true;
+        launched = true;
         uint256 launchValue = 0;
         if (quoteToken == address(0)) {
             launchValue = targetRaise; // poolQuote + creatorBuyQuote exactly
@@ -254,7 +260,6 @@ contract VeilLauncher {
         }
         (address token_, address pool_) = IPortal(hub).launchTaxTokenV2{value: launchValue}(p, dist, buy);
         launching = false;
-        launched = true;
         token = token_;
         pool = pool_;
         boughtTokens = IERC20(token_).balanceOf(address(this));

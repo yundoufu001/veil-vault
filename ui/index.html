@@ -1,4 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="VeilVault: uniform-denomination privacy reward epochs for a Flap Pool Launch tax token. BNB testnet (chain 97) preview with live on-chain reads."><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 rx=%2720%27 fill=%27%230b0e17%27/%3E%3Ctext x=%2750%27 y=%2768%27 font-size=%2760%27 text-anchor=%27middle%27 fill=%27%23f0b90b%27 font-family=%27sans-serif%27 font-weight=%27bold%27%3EV%3C/text%3E%3C/svg%3E">
 <title>VeilVault — Privacy Reward Epochs · BNB Testnet Preview</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0e17;color:#e8ecf6}
@@ -19,25 +20,26 @@ button{margin-top:18px;width:100%;padding:13px;border:0;border-radius:11px;backg
 ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 .foot{margin-top:22px;color:#7f8fae;font-size:13px;line-height:1.6}
 @media(max-width:820px){.grid{grid-template-columns:1fr 1fr}.cols{grid-template-columns:1fr}h1{font-size:38px}}
+@media(max-width:560px){.wrap{padding:24px 16px 40px}.grid{grid-template-columns:1fr}.v{font-size:26px}.sub{font-size:16px}h1{font-size:34px}.row{flex-direction:column;gap:4px}input{font-size:16px}}
 </style></head><body><div class="wrap">
 <div class="badge">BNB TESTNET · CHAIN 97 · PREVIEW — NO WALLET CONNECTED</div>
 <h1>Veil<span>Vault</span></h1>
 <p class="sub">Privacy-preserving rewards for a Flap Pool Launch tax token. Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s">Open · 1-day challenge period</div></div>
-<div class="card"><div class="k">Uniform denomination</div><div class="v">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
-<div class="card"><div class="k">Claims</div><div class="v">0 / 16</div><div class="s">leafCount 16 · claimedCount 0</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-25 (v5): challenge period, claims open 2026-12-26 17:47 CST</div></div>
+<div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
+<div class="card"><div class="k">Claims</div><div class="v" id="claims">0 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 0</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><code>0xe5F26f6B46357307EC75Ad0e52c337B8116D3e91</code></div>
-<div class="row"><span>Tax token</span><code>0x5434D2446F67FEFB47E56AFEC77A0F2E65537777</code></div>
-<div class="row"><span>Launcher</span><code>0x76009803634Fa8B8e1a6CD84aB7Ef68f3ce77050</code></div>
-<div class="row"><span>Epoch 1 open tx</span><code>0x83d14c9d3017264fbf5fc3c34858e1a64b98277cd63051ae5c145bb860b8a461</code></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, v3 deployment): epochCount=1, totalClaimed=0 wei, unallocated=279739884176553356471 wei.</p>
+<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xFA939e3f7656d449270b16C03631020D50C5F1D6" target="_blank" rel="noopener"><code>0xFA939e3f7656d449270b16C03631020D50C5F1D6</code></a></div>
+<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0xa62FD87e4669643F37efBC2723B59868e5187777" target="_blank" rel="noopener"><code>0xa62FD87e4669643F37efBC2723B59868e5187777</code></a></div>
+<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0x7e944eb97C1De2C2C7A51da000163e7329F33E29" target="_blank" rel="noopener"><code>0x7e944eb97C1De2C2C7A51da000163e7329F33E29</code></a></div>
+<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0x8cbbe61731cf36398fdacbc92614e7f492511e5016a260c471e4968abd4be7f4" target="_blank" rel="noopener"><code>0x8cbbe61731cf36398fdacbc92614e7f492511e5016a260c471e4968abd4be7f4</code></a></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, v5 deployment): epochCount=1, totalClaimed=0 wei, unallocated=279739884176553356471 wei.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
@@ -46,22 +48,40 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 </div>
 
 <div class="card"><h2>Claim (vaultUISchema: claim)</h2>
-<label>epochId · uint256</label><input value="1">
-<label>ephemeral · address (one-time eligibility key)</label><input placeholder="0x…">
-<label>stealthRecipient · address (fresh address)</label><input placeholder="0x…">
-<label>proof · bytes32[] Merkle siblings</label><input placeholder="[0x…, 0x…]">
-<label>signature · bytes (ephemeral key over claimDigest)</label><input placeholder="0x… (65 bytes)">
+<label for="f-epoch">epochId · uint256</label><input id="f-epoch" disabled value="1">
+<label for="f-eph">ephemeral · address (one-time eligibility key)</label><input id="f-eph" disabled placeholder="0x…">
+<label for="f-stealth">stealthRecipient · address (fresh address)</label><input id="f-stealth" disabled placeholder="0x…">
+<label for="f-proof">proof · bytes32[] Merkle siblings</label><input id="f-proof" disabled placeholder="[0x…, 0x…]">
+<label for="f-sig">signature · bytes (ephemeral key over claimDigest)</label><input id="f-sig" disabled placeholder="0x… (65 bytes)">
 <button disabled>Preview only — wallet signing not wired in this build</button>
-<p class="note">Honest limits: the snapshot builder knows the leaf set; the claim transaction is public; stealth unlinkability also depends on funding gas without linking to a main wallet (relayer / fresh funding). This is not a ZK system and does not claim to be one.</p>
+<p class="note">Honest limits: pseudonymous, not anonymous, not ZK. The operator/snapshot builder knows the leaf-to-holder mapping; claim calldata carries the ephemeral key in plaintext and claim transactions are public; ephemeral/stealth are one-time on-chain, but a stealth address unrelated to the earning wallet is not enforced; stealth unlinkability also depends on funding gas without linking to a main wallet (relayer / fresh funding). Demo disclosure: the 16 epoch leaves and tax-generating trades are self-generated testnet activity, not organic holders or volume. Epoch/claim figures are as of 2026-12-25 unless the live RPC read below updates them.</p>
 </div></div>
-<p class="foot">Self-written preview UI wired to the deployed VeilVault interface (claim / openEpoch / unallocated / totalClaimed per vaultUISchema). Official Flap vault-component-template package is in ui/veil-vault.zip (verify passed); Workbench preview link pending Flap team. Testnet only · zero funds · no main wallet.</p>
+<p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (vault:verify-package passed on the generated file; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xe5F26f6B46357307EC75Ad0e52c337B8116D3e91';
-async function call(data){const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']})});const j=await r.json();return BigInt(j.result)}
-(async()=>{try{const e=await call('0x829965cc'),t=await call('0xd54ad2a1'),u=await call('0xdf1c455c');
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xFA939e3f7656d449270b16C03631020D50C5F1D6';
+async function call(data){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
+try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']}),signal:c.signal});
+const j=await r.json();if(j.error||typeof j.result!=='string'||j.result.length<66)throw new Error('bad rpc result');return j.result}
+finally{clearTimeout(timer)}}
+const word=(hex,i)=>BigInt('0x'+hex.slice(2+i*64,2+(i+1)*64));
+function fmt(wei,dp){const scale=10n**BigInt(18-dp);const rounded=(wei+scale/2n)/scale;const s=rounded.toString().padStart(dp+1,'0');return dp?s.slice(0,-dp)+'.'+s.slice(-dp):s}
+const fmtDate=ts=>new Date(Number(ts)*1000).toISOString().replace('T',' ').slice(0,16)+' UTC';
+(async()=>{try{
+const e=word(await call('0x829965cc'),0),t=word(await call('0xd54ad2a1'),0),u=word(await call('0xdf1c455c'),0);
 document.getElementById('epoch').textContent=e.toString();
-document.getElementById('claimed').textContent=(Number(t)/1e18).toFixed(3);
-document.getElementById('live').textContent='Live RPC read OK (chain 97): epochCount='+e+', totalClaimed='+t+' wei, unallocated='+u+' wei.';
-}catch(err){/* keep labelled snapshot */}})();
+document.getElementById('claimed').textContent=fmt(t,3);
+let extra='';
+if(e>0n){const ep=await call('0xc6b61e4c'+e.toString(16).padStart(64,'0'));
+const denom=word(ep,2),leaves=word(ep,3),claimed=word(ep,4),start=word(ep,5),deadline=word(ep,6),closed=word(ep,7)!==0n;
+const now=BigInt(Math.floor(Date.now()/1000));
+document.getElementById('denom').textContent=fmt(denom,denom%100000000000000000n===0n?1:3);
+document.getElementById('claims').textContent=claimed+' / '+leaves;
+document.getElementById('claimsSub').textContent='leafCount '+leaves+' · claimedCount '+claimed;
+document.getElementById('budget').textContent='MockUSD · epoch budget '+fmt(denom*leaves,1)+' ('+leaves+' x '+fmt(denom,1)+') · unallocated '+fmt(u,3);
+document.getElementById('epochStatus').textContent=closed?'Closed':now<start?'Challenge period · claims open '+fmtDate(start):now<=deadline?'Claims open until '+fmtDate(deadline):'Claim window ended '+fmtDate(deadline);
+document.getElementById('f-epoch').value=e.toString();
+extra=', denomination='+denom+' wei, leafCount='+leaves+', claimedCount='+claimed+', claimStart='+start+', deadline='+deadline+', closed='+closed;}
+document.getElementById('live').textContent='Live RPC read OK (chain 97): epochCount='+e+', totalClaimed='+t+' wei, unallocated='+u+' wei'+extra+'.';
+}catch(err){document.getElementById('live').textContent+=' (Live RPC read failed in this browser; showing the labelled snapshot above.)';}})();
 </script></body></html>

@@ -16,9 +16,11 @@ contract VeilBeacon {
 
     error NotOwner();
     error ZeroAddress();
+    error NotContract();
 
     constructor(address implementation_, address owner_) {
         if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
+        if (implementation_.code.length == 0) revert NotContract();
         implementation = implementation_;
         owner = owner_;
         emit Upgraded(implementation_);
@@ -27,6 +29,9 @@ contract VeilBeacon {
     function upgradeTo(address newImplementation) external {
         if (msg.sender != owner) revert NotOwner();
         if (newImplementation == address(0)) revert ZeroAddress();
+        // Delegatecall to a codeless address succeeds silently: every proxy
+        // call would no-op (claims "succeed" unpaid). Refuse it.
+        if (newImplementation.code.length == 0) revert NotContract();
         implementation = newImplementation;
         emit Upgraded(newImplementation);
     }
