@@ -1,7 +1,7 @@
 """VeilVault BNB Testnet (chain 97) end-to-end deployment.
 
-Reads a testnet-only wallet key from a local, git-ignored
-secrets/testnet-wallet.txt (never printed, never committed),
+Runs on the PC only. Reads the testnet-only wallet key from
+../secrets/testnet-wallet.txt (never printed, never leaves the PC),
 deploys the factories, creates a Launcher through the real Portal,
 launches with a MockUSD quote, trades to generate tax, dispatches it
 into VeilVault, opens an epoch and claims to a stealth address.
@@ -28,15 +28,23 @@ PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000"
 GUARDIAN = "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000"
 MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
 V2_ROUTER = "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
-SALT = bytes.fromhex("20d1138d61efc39124b1c91457e8785ed13184a5e302ec0d7ed2d522cfa8dc4a")
-TARGET = 800 * 10**18  # MockUSD; $1 quote price clears the $750 creation floor
+SALT = bytes.fromhex("52d8cce8484c7f507297e8af0f58faf29321273883d8c4f32c59e44c389627d4")  # v3, predicted token 0x...7777
+TARGET = 1600 * 10**18  # half pools (800 MockUSD clears $750 floor), half contributor buy
+OPERATOR = os.environ.get("VEIL_OPERATOR", "")  # must differ from creator; set on PC
+META_CID = os.environ.get("VEIL_META_CID", "bafkrei-veil-demo")  # real CID via Flap upload on PC; placeholder labelled
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = {}
 
 
 def artifact(name):
-    with open(os.path.join(BASE, "out", f"{name}.sol", f"{name}.json")) as f:
+    import glob
+    hits = glob.glob(os.path.join(BASE, "out", "*", f"{name}.json"))
+    if not hits:
+        sys.exit(f"BLOCKED: artifact {name} not found under out/")
+    # Prefer the grouped source file (VeilFactories.sol) over stale per-contract dirs.
+    hits.sort(key=lambda h: (0 if "VeilFactories" in h or "VeilVault.sol" in h or "VeilLauncher.sol" in h else 1, h))
+    with open(hits[0]) as f:
         return json.load(f)
 
 
@@ -87,7 +95,7 @@ def main():
     def deploy(name, args, label):
         art = artifact(name)
         contract = w3.eth.contract(abi=art["abi"], bytecode=art["bytecode"]["object"])
-        tx = contract.constructor(*args).build_transaction({"from": me, "gas": 4_000_000})
+        tx = contract.constructor(*args).build_transaction({"from": me, "gas": 7_000_000})
         receipt = send(tx, label)
         OUT[label]["address"] = receipt.contractAddress
         return w3.eth.contract(address=receipt.contractAddress, abi=art["abi"])
@@ -134,11 +142,22 @@ def main():
     usd = w3.eth.contract(address=MOCK_USD, abi=erc20_abi)
     call(usd, "mint", [me, 100_000 * 10**18], "mint_mockusd", gas=200_000)
 
+    operator_acct = None
+    op_path = os.path.join(BASE, "secrets", "operator-key.json")
+    if os.path.exists(op_path):
+        operator_acct = Account.from_key(json.load(open(op_path))["key"])
+    else:
+        operator_acct = Account.create()
+        with open(op_path, "w") as f:
+            json.dump({"address": operator_acct.address, "key": operator_acct.key.hex()}, f)
+    operator_addr = OPERATOR or operator_acct.address
+    if operator_addr.lower() == me.lower():
+        sys.exit("BLOCKED: operator must differ from creator")
     config = (
-        "VeilVault Demo", "VEIL", "bafkrei-veil-demo", SALT,
-        TARGET, 86400, 604800, MOCK_USD,
+        "VeilVault Demo", "VEIL", META_CID, "0x" + SALT.hex(),
+        TARGET, 1, 7, MOCK_USD, operator_addr,
     )
-    config_types = ["string", "string", "string", "bytes32", "uint256", "uint256", "uint256", "address"]
+    config_types = ["string", "string", "string", "string", "uint256", "uint16", "uint16", "address", "address"]
     from eth_abi import encode as abi_encode
     data = abi_encode([f"({','.join(config_types)})"], [config])
     fee = portal.functions.SALT_LOCK_FEE().call()
@@ -163,6 +182,11 @@ def main():
     OUT.update({"token": token, "pool": pool, "vault": vault_addr})
     print(f"token={token} pool={pool} vault={vault_addr}")
     assert vault_factory_addr == vault_factory.address
+    bought = launcher.functions.boughtTokens().call()
+    OUT["bought_tokens_wei"] = str(bought)
+    print(f"creator-buy custodied in launcher: {bought / 1e18:.6f} VEIL")
+    assert bought > 0, "creator buy did not land in launcher"
+    call(launcher, "claimContributor", [], "contributor_claim", gas=500_000)
 
     # Trade to generate tax, then dispatch into the vault.
     router_abi = [
@@ -180,7 +204,7 @@ def main():
     call(usd, "approve", [V2_ROUTER, 2**256 - 1], "approve_router_usd", gas=200_000)
     call(tax_token, "approve", [V2_ROUTER, 2**256 - 1], "approve_router_token", gas=200_000)
     deadline = int(time.time()) + 3600
-    for i in range(8):
+    for i in range(4):
         call(router, "swapExactTokensForTokensSupportingFeeOnTransferTokens",
              [200 * 10**18, 0, [MOCK_USD, token], me, deadline], f"trade_buy_{i}", gas=1_000_000)
         bal = tax_token.functions.balanceOf(me).call()
@@ -206,42 +230,42 @@ def main():
     print(f"vault unallocated revenue={revenue / 1e18:.6f} MockUSD")
     assert revenue > 0, "no tax revenue in vault"
 
-    # Epoch over 4 ephemeral keys (keys stored only on PC).
-    ephemerals = [Account.create() for _ in range(4)]
+    # Epoch over 16 ephemeral keys (demo: deployer-generated, labelled as such).
+    # Operator key must be available on PC to open; claim after 1-day challenge
+    # is a separate step (script/claim_epoch.py), not faked here.
+    ephemerals = [Account.create() for _ in range(16)]
     with open(os.path.join(BASE, "secrets", "ephemeral-keys.json"), "w") as f:
         json.dump([{"address": a.address, "key": a.key.hex()} for a in ephemerals], f)
-
+    epoch_id = vault.functions.epochCount().call() + 1
     def leaf(addr):
-        return keccak(bytes(12) + bytes.fromhex(addr[2:]))
-
+        enc = (97).to_bytes(32, "big") + bytes(12) + bytes.fromhex(vault_addr[2:]) + epoch_id.to_bytes(32, "big") + bytes(12) + bytes.fromhex(addr[2:])
+        return keccak(enc)
     def pair(a, b):
         return keccak(a + b) if a < b else keccak(b + a)
-
-    leaves = [leaf(a.address) for a in ephemerals]
-    root = pair(pair(leaves[0], leaves[1]), pair(leaves[2], leaves[3]))
-    denomination = revenue // 8
-    call(vault, "openEpoch", [root, denomination, 4], "open_epoch", gas=500_000)
-    epoch_id = vault.functions.epochCount().call()
-
-    stealth = Account.create()
-    with open(os.path.join(BASE, "secrets", "stealth-key.json"), "w") as f:
-        json.dump({"address": stealth.address, "key": stealth.key.hex()}, f)
-    digest = vault.functions.claimDigest(epoch_id, stealth.address).call()
-    sig = eth_keys.PrivateKey(ephemerals[0].key).sign_msg_hash(digest).to_bytes()
-    proof = [leaves[1], pair(leaves[2], leaves[3])]
-    call(vault, "claim", [epoch_id, ephemerals[0].address, stealth.address, proof, bytes(sig)],
-         "epoch_claim", gas=500_000)
-    claimed = usd.functions.balanceOf(stealth.address).call()
-    OUT.update({
-        "epoch_id": epoch_id,
-        "denomination_wei": str(denomination),
-        "stealth_recipient": stealth.address,
-        "stealth_balance_wei": str(claimed),
-        "deployer": me,
-        "chain_id": 97,
-    })
-    assert claimed == denomination, "claim amount mismatch"
-    print(f"claimed {claimed / 1e18:.6f} MockUSD to stealth {stealth.address}")
+    leaves = sorted(leaf(a.address) for a in ephemerals)
+    level = leaves[:]
+    while len(level) > 1:
+        level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
+    root = level[0]
+    data_hash = keccak(json.dumps([x.hex() for x in leaves], separators=(",", ":")).encode())
+    denomination = next(d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17] if d * 64 <= revenue)
+    OUT.update({"epoch_id": epoch_id, "denomination_wei": str(denomination),
+                "epoch_root": "0x" + root.hex(), "epoch_data_hash": "0x" + data_hash.hex(),
+                "deployer": me, "chain_id": 97, "meta_cid": META_CID, "operator": operator_addr})
+    print(f"epoch prepared id={epoch_id} denomination={denomination/1e18} MockUSD x16 leaves")
+    # Fund operator gas + open epoch as operator (separate key, on PC only).
+    if w3.eth.get_balance(operator_addr) < 2 * 10**15:
+        send({"to": operator_addr, "value": 2 * 10**15, "gas": 21000}, "fund_operator")
+    op_nonce = w3.eth.get_transaction_count(operator_addr)
+    tx = vault.functions.openEpoch(root, data_hash, denomination, 16).build_transaction(
+        {"from": operator_addr, "gas": 500_000, "nonce": op_nonce, "chainId": 97,
+         "gasPrice": max(w3.eth.gas_price, 100_000_000)})
+    signed = operator_acct.sign_transaction(tx)
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
+    OUT["open_epoch"] = {"tx": h.hex(), "gasUsed": receipt.gasUsed, "status": receipt.status}
+    print(f"open_epoch tx={h.hex()} status={receipt.status}; claim after 1-day challenge")
+    assert receipt.status == 1
 
     with open(os.path.join(BASE, "deploy-output.json"), "w") as f:
         json.dump(OUT, f, indent=2)

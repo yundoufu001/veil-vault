@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+/// @notice Minimal upgradeable beacon + ERC1967 beacon proxy (self-written).
+///         Shape follows the Flap Pool Launch audit checklist: deterministic
+///         beacon-proxy deployment, Guardian-only upgrade path through the
+///         factory, initialize-once implementations with initializers disabled
+///         on the implementation itself. Official base-class inheritance is
+///         merged on PC against the official src/flap files (see
+///         LEARN-COMPLETE.md E1); this file does not import upstream code.
+contract VeilBeacon {
+    address public implementation;
+    address public immutable owner; // the factory; guardian acts through it
+
+    event Upgraded(address indexed implementation);
+
+    error NotOwner();
+    error ZeroAddress();
+
+    constructor(address implementation_, address owner_) {
+        if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
+        implementation = implementation_;
+        owner = owner_;
+        emit Upgraded(implementation_);
+    }
+
+    function upgradeTo(address newImplementation) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (newImplementation == address(0)) revert ZeroAddress();
+        implementation = newImplementation;
+        emit Upgraded(newImplementation);
+    }
+}
+
+contract VeilBeaconProxy {
+    address public immutable beacon;
+
+    constructor(address beacon_, bytes memory initData) payable {
+        beacon = beacon_;
+        if (initData.length > 0) {
+            address impl = VeilBeacon(beacon_).implementation();
+            (bool ok, bytes memory ret) = impl.delegatecall(initData);
+            if (!ok) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            }
+        }
+    }
+
+    fallback() external payable {
+        address impl = VeilBeacon(beacon).implementation();
+        assembly {
+            calldatacopy(0, 0, calldatasize())
+            let ok := delegatecall(gas(), impl, 0, calldatasize(), 0, 0)
+            returndatacopy(0, 0, returndatasize())
+            switch ok
+            case 0 { revert(0, returndatasize()) }
+            default { return(0, returndatasize()) }
+        }
+    }
+
+    receive() external payable {
+        address impl = VeilBeacon(beacon).implementation();
+        assembly {
+            let ok := delegatecall(gas(), impl, 0, 0, 0, 0)
+            if iszero(ok) { revert(0, 0) }
+        }
+    }
+}

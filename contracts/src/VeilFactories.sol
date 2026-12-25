@@ -2,37 +2,28 @@
 pragma solidity ^0.8.26;
 
 import {
-    IPortal,
-    CreateTaxTokenParams,
-    Distribution,
-    DistributionTarget,
-    FeeSlotType,
-    FeeConfigVault,
-    LauncherDataSchema,
-    VaultDataSchema,
-    FieldDescriptor,
-    FactoryPolicy
+    IPortal, CreateTaxTokenParams, Distribution, DistributionTarget, FeeSlotType,
+    FeeConfigVault, LauncherDataSchema, VaultDataSchema, FieldDescriptor, FactoryPolicy,
+    GraduationFloorParams, GraduationFloorResult
 } from "./FlapTypes.sol";
 import {VeilLauncher, VeilConfig} from "./VeilLauncher.sol";
 import {VeilVault} from "./VeilVault.sol";
+import {VeilBeacon, VeilBeaconProxy} from "./VeilBeacon.sol";
 
-/// @title VeilLauncherFactory
-/// @notice Launcher factory for VeilLauncher, implementing the Flap "lf-v1" surface:
-///         newLauncher is Portal-only, factorySpecVersion() returns "lf-v1", and
-///         launcherDataSchema() drives the default creation form. Launchers are
-///         immutable (no beacon), so upgradeVaultImplementation always reverts;
-///         the Guardian check still runs first so only the Guardian can even ask.
-///         The paired VeilVaultFactory is fixed at construction: a VeilLauncher can
-///         never point its tax revenue at a different vault factory.
+/// @title VeilLauncherFactory (lf-v1)
+/// @notice Beacon-proxy launchers, Guardian-only upgrade, creation-floor and
+///         quote-pair precheck at creation time (a launcher that can never
+///         launch is rejected up front, not after a 30-day raise), official
+///         schema field types, quoteCreationFee auto-fill.
 contract VeilLauncherFactory {
     address public immutable hub;
     address public immutable guardian;
     address public immutable pairedVaultFactory;
+    VeilBeacon public immutable beacon;
 
-    uint256 public constant MIN_TARGET = 0.1 ether;
     uint256 public constant MAX_TARGET = 10_000 ether;
-    uint256 public constant MAX_SALE_DURATION = 30 days;
-    uint256 public constant MAX_CLAIM_WINDOW = 90 days;
+    uint16 public constant MAX_SALE_DAYS = 30;
+    uint16 public constant MAX_CLAIM_DAYS = 90;
 
     event VeilLauncherCreated(address indexed launcher, address indexed creator, bytes32 launchSalt);
 
@@ -42,64 +33,85 @@ contract VeilLauncherFactory {
     error InvalidData();
     error TargetOutOfRange(uint256 got);
     error DurationOutOfRange(uint256 got);
-    error ImmutableLaunchers();
+    error QuotePairNotEnabled(address quoteToken);
+    error BelowCreationFloor(uint256 quoteUsdWad, uint256 createFloorUsdWad);
 
     constructor(address hub_, address guardian_, address pairedVaultFactory_) {
         if (hub_ == address(0) || guardian_ == address(0) || pairedVaultFactory_ == address(0)) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
         pairedVaultFactory = pairedVaultFactory_;
+        beacon = new VeilBeacon(address(new VeilLauncher()), address(this));
     }
 
-    function factorySpecVersion() external pure returns (string memory) {
-        return "lf-v1";
+    function factorySpecVersion() external pure returns (string memory) { return "lf-v1"; }
+
+    /// @notice Flap auto-fills msg.value from this: the salt-lock fee.
+    function quoteCreationFee() external view returns (uint256) {
+        return IPortal(hub).SALT_LOCK_FEE();
     }
 
     function newLauncher(address creator, bytes calldata data) external payable returns (address launcher) {
         if (msg.sender != hub) revert NotHub(msg.sender);
         VeilConfig memory c = abi.decode(data, (VeilConfig));
-        if (keccak256(abi.encode(c)) != keccak256(data)) revert InvalidData();
-        if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET || (c.quoteToken == address(0) && c.targetRaise < MIN_TARGET)) revert TargetOutOfRange(c.targetRaise);
-        if (c.saleDuration == 0 || c.saleDuration > MAX_SALE_DURATION) revert DurationOutOfRange(c.saleDuration);
-        if (c.claimWindow == 0 || c.claimWindow > MAX_CLAIM_WINDOW) revert DurationOutOfRange(c.claimWindow);
-
-        launcher = address(new VeilLauncher{value: msg.value}(hub, creator, pairedVaultFactory, c));
-        emit VeilLauncherCreated(launcher, creator, c.salt);
+        // Note: no re-encode equality check; off-chain encoders may add a tuple offset.
+        if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET) revert TargetOutOfRange(c.targetRaise);
+        if (c.saleDays == 0 || c.saleDays > MAX_SALE_DAYS) revert DurationOutOfRange(c.saleDays);
+        if (c.claimDays == 0 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays);
+        if (c.operator == address(0) || c.operator == creator) revert InvalidData();
+        _precheck(c);
+        bytes memory init = abi.encodeCall(VeilLauncher.initialize, (hub, creator, guardian, pairedVaultFactory, c));
+        launcher = address(new VeilBeaconProxy{value: msg.value, salt: keccak256(abi.encode(creator, c.saltHex))}(address(beacon), init));
+        emit VeilLauncherCreated(launcher, creator, VeilLauncher(payable(launcher)).launchSalt());
     }
 
-    function upgradeVaultImplementation(address) external view {
+    /// @dev Creation-floor + quote-pair precheck against the live Portal.
+    ///      poolQuote is half the raise (the other half is the contributor buy).
+    function _precheck(VeilConfig memory c) internal view {
+        (bool enabled, uint256 priceUsd) = IPortal(hub).launchQuoteConfig(0, c.quoteToken);
+        if (!enabled || priceUsd == 0) revert QuotePairNotEnabled(c.quoteToken);
+        GraduationFloorResult memory r = IPortal(hub).graduationFloorV2(GraduationFloorParams({
+            quoteToken: c.quoteToken,
+            quotePriceUsd: priceUsd,
+            poolQuote: c.targetRaise / 2,
+            poolToken: 1_000_000 ether,
+            totalSupply: 1_000_000 ether,
+            vaultFactory: pairedVaultFactory
+        }));
+        if (!r.meetsCreateFloor) revert BelowCreationFloor(r.quoteUsdWad, r.createFloorUsdWad);
+    }
+
+    function upgradeVaultImplementation(address newImplementation) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
-        revert ImmutableLaunchers();
+        beacon.upgradeTo(newImplementation);
     }
 
     function launcherDataSchema() external pure returns (LauncherDataSchema memory schema) {
         schema.description =
-            "VeilVault launch: raise BNB to the target; the whole supply seeds the pool and 90% of tax revenue funds uniform-denomination privacy reward epochs (Merkle eligibility + nullifier, claimed to stealth addresses). 10% of tax is burned. Miss the target and contributions refund.";
-        FieldDescriptor[] memory f = new FieldDescriptor[](8);
+            "VeilVault launch: raise to target; half seeds the pool, half buys in the launch tx for pro-rata contributor claims. 90% of tax (10%/10%, 30 days) funds uniform-denomination privacy reward epochs, 10% burned. Missed target or cancellation refunds in full. Creation fee is the non-refundable salt-lock fee. Target must clear the Flap creation floor (pool half).";
+        FieldDescriptor[] memory f = new FieldDescriptor[](9);
         f[0] = FieldDescriptor("name", "string", "Token name", 0);
         f[1] = FieldDescriptor("symbol", "string", "Token symbol", 0);
-        f[2] = FieldDescriptor("meta", "string", "Metadata CID", 0);
-        f[3] = FieldDescriptor("salt", "bytes32", "CREATE2 salt; token address must end in 0x7777", 0);
-        f[4] = FieldDescriptor("targetRaise", "uint256", "BNB target; also the pool quote", 18);
-        f[5] = FieldDescriptor("saleDuration", "uint256", "Contribution window in seconds", 0);
-        f[6] = FieldDescriptor("claimWindow", "uint256", "Reward epoch claim window in seconds", 0);
+        f[2] = FieldDescriptor("meta", "metadata", "Logo and token details (metadata JSON CID)", 0);
+        f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); generate on the project creation page", 0);
+        f[4] = FieldDescriptor("targetRaise", "amount:BNB", "Raise target in quote units; half pools, half contributor buy", 18);
+        f[5] = FieldDescriptor("saleDays", "select:uint16:1,7,14,30", "Contribution window (days)", 0);
+        f[6] = FieldDescriptor("claimDays", "select:uint16:1,7,14,30,90", "Reward epoch claim window (days)", 0);
         f[7] = FieldDescriptor("quoteToken", "address", "Quote token; zero address = native BNB", 0);
+        f[8] = FieldDescriptor("operator", "address", "Epoch operator (must differ from creator)", 0);
         schema.fields = f;
         schema.isArray = false;
     }
 }
 
-/// @title VeilVaultFactory
-/// @notice Vault factory for VeilVault, implementing the Flap Pool Launch "pl-v1"
-///         surface. It only serves launches by VeilLaunchers from the paired
-///         launcher factory (checked against the Portal's own record), with the
-///         exact fee shape the vault's accounting assumes: native quote, VAULT slot
-///         at 9000 bps, whole supply in the pool (no reserve distribution).
-///         Vaults are immutable; upgrades revert (Guardian check first).
+/// @title VeilVaultFactory (pl-v1)
+/// @notice Beacon-proxy vaults, Guardian-only upgrade; only serves launches by
+///         VeilLaunchers from the paired factory with the exact fee shape.
 contract VeilVaultFactory {
     address public immutable hub;
     address public immutable guardian;
     address public immutable launcherFactory;
+    VeilBeacon public immutable beacon;
 
     uint16 public constant VAULT_SLOT_BPS = 9000;
 
@@ -112,24 +124,22 @@ contract VeilVaultFactory {
     error InvalidVaultData();
     error NotFromLauncherFactory(address launcher);
     error VaultDataLauncherMismatch(address expected, address got);
-    error NativeQuoteOnly(address quoteToken);
     error VaultSlotMismatch();
     error UnexpectedDistribution();
-    error ImmutableVaults();
 
     constructor(address hub_, address guardian_, address launcherFactory_) {
         if (hub_ == address(0) || guardian_ == address(0) || launcherFactory_ == address(0)) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
         launcherFactory = launcherFactory_;
+        beacon = new VeilBeacon(address(new VeilVault()), address(this));
     }
 
-    function factorySpecVersion() external pure returns (string memory) {
-        return "pl-v1";
-    }
+    function factorySpecVersion() external pure returns (string memory) { return "pl-v1"; }
 
-    function isQuoteTokenSupported(address) external pure returns (bool) {
-        return true; // native and ERC20 quote both handled by balance-delta accounting
+    function isQuoteTokenSupported(address quoteToken) external view returns (bool) {
+        (bool enabled,) = IPortal(hub).launchQuoteConfig(0, quoteToken);
+        return enabled;
     }
 
     function newVault(address token, address creator, uint8 launchKind, bytes calldata launchParams)
@@ -139,14 +149,11 @@ contract VeilVaultFactory {
         if (msg.sender != hub) revert NotHub(msg.sender);
         if (token == address(0) || creator == address(0)) revert ZeroAddress();
         if (launchKind != 0) revert UnsupportedLaunchKind(launchKind);
-
         (CreateTaxTokenParams memory p, Distribution memory d) =
             abi.decode(launchParams, (CreateTaxTokenParams, Distribution));
-
         if (d.target != DistributionTarget.NONE || d.amount != 0) revert UnexpectedDistribution();
         if (p.poolToken != p.totalSupply) revert UnexpectedDistribution();
-
-        // Exactly one VAULT slot, naming this factory, at the expected bps.
+        if (p.poolQuote == 0 || p.creatorBuyQuote == 0) revert UnexpectedDistribution(); // contributor buy required
         bytes memory vaultData;
         uint256 vaultSlots;
         for (uint256 i = 0; i < p.feeConfigs.length; ++i) {
@@ -157,28 +164,23 @@ contract VeilVaultFactory {
             vaultData = v.vaultData;
         }
         if (vaultSlots != 1) revert VaultSlotMismatch();
-
-        // The launch caller must be a VeilLauncher recorded by the Portal.
         if (IPortal(hub).getLauncher(creator).launcherFactory != launcherFactory) {
             revert NotFromLauncherFactory(creator);
         }
-
         if (vaultData.length != 128) revert InvalidVaultData();
         (address namedLauncher, address operator, uint256 claimWindow, address quoteToken) =
             abi.decode(vaultData, (address, address, uint256, address));
         if (quoteToken != p.quoteToken) revert InvalidVaultData();
         if (namedLauncher != creator) revert VaultDataLauncherMismatch(creator, namedLauncher);
-        if (operator == address(0) || claimWindow == 0 || claimWindow > 90 days) revert InvalidVaultData();
-
-        vault = address(new VeilVault{salt: bytes32(uint256(uint160(token)))}(
-            token, quoteToken, creator, operator, guardian, claimWindow
-        ));
+        if (operator == address(0) || claimWindow < 1 days || claimWindow > 90 days) revert InvalidVaultData();
+        bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
+        vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));
         emit VeilVaultCreated(vault, token, creator);
     }
 
-    function upgradeVaultImplementation(address) external view {
+    function upgradeVaultImplementation(address newImplementation) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
-        revert ImmutableVaults();
+        beacon.upgradeTo(newImplementation);
     }
 
     function vaultDataSchema() external pure returns (VaultDataSchema memory schema) {
@@ -186,7 +188,7 @@ contract VeilVaultFactory {
             "VeilVault: quote-token tax revenue funds uniform-denomination privacy reward epochs. Set by the paired VeilLauncher, not by hand.";
         FieldDescriptor[] memory f = new FieldDescriptor[](4);
         f[0] = FieldDescriptor("launcher", "address", "The VeilLauncher that is launching", 0);
-        f[1] = FieldDescriptor("operator", "address", "Epoch operator (publishes Merkle roots)", 0);
+        f[1] = FieldDescriptor("operator", "address", "Epoch operator (publishes Merkle roots, differs from creator)", 0);
         f[2] = FieldDescriptor("claimWindow", "uint256", "Epoch claim window in seconds", 0);
         f[3] = FieldDescriptor("quoteToken", "address", "Quote token; zero = native BNB", 0);
         schema.fields = f;
@@ -199,7 +201,7 @@ contract VeilVaultFactory {
             target: "quoteToken",
             operator: "in",
             value: abi.encode(address(0)),
-            description: "Native BNB or an enabled ERC20 quote."
+            description: "Native BNB or a Portal-enabled ERC20 quote (checked live via launchQuoteConfig)."
         });
         policies[1] = FactoryPolicy({
             target: "vaultSlotBps",

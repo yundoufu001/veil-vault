@@ -88,12 +88,13 @@ contract VeilForkTest {
         VeilConfig memory c;
         c.name = "VeilVault Demo";
         c.symbol = "VEIL";
-        c.meta = "bafkrei-veil-demo";
-        c.salt = SALT;
-        c.targetRaise = 800 ether; // MockUSD, $1 quote price -> clears $750 creation floor
-        c.saleDuration = 1 days;
-        c.claimWindow = 7 days;
+        c.meta = "bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq";
+        c.saltHex = "0x52d8cce8484c7f507297e8af0f58faf29321273883d8c4f32c59e44c389627d4";
+        c.targetRaise = 1600 ether; // half pools: 800 MockUSD clears $750 floor; half contributor buy
+        c.saleDays = 1;
+        c.claimDays = 7;
         c.quoteToken = MOCK_USD;
+        c.operator = address(0x635ecFD441Fd12c28280934A03d79a901088cAB2);
 
         uint256 fee = IPortal(PORTAL).SALT_LOCK_FEE();
         vmf.prank(creator);
@@ -104,8 +105,8 @@ contract VeilForkTest {
         );
 
         vmf.startPrank(creator);
-        IERC20(MOCK_USD).approve(launcherAddr, 800 ether);
-        launcher.contributeQuote(800 ether);
+        IERC20(MOCK_USD).approve(launcherAddr, 1600 ether);
+        launcher.contributeQuote(1600 ether);
         vmf.stopPrank();
         require(launcher.launched(), "launched");
         address token = launcher.token();
@@ -114,6 +115,12 @@ contract VeilForkTest {
         require(vaultFactoryAddr == address(vaultFactory), "vault provenance");
         VeilVault vault = VeilVault(payable(vaultAddr));
         require(vault.taxToken() == token, "vault token");
+        require(launcher.boughtTokens() > 0, "creator buy custodied in launcher");
+        uint256 alloc = launcher.contributorAllocation(creator);
+        require(alloc == launcher.boughtTokens(), "sole contributor allocation");
+        vmf.prank(creator);
+        launcher.claimContributor();
+        require(ITaxToken(token).balanceOf(creator) >= alloc, "contributor claimed");
 
         // Trade to generate tax, then dispatch.
         // No warp: trading inside the anti-farmer window still generates tax (fork-verified).
@@ -149,24 +156,36 @@ contract VeilForkTest {
     }
 
     function _epochClaim(VeilVault vault, uint256 revenue) internal {
-        address[4] memory eph;
-        for (uint256 i = 0; i < 4; ++i) eph[i] = vmf.addr(0xFEED + i);
-        bytes32 h01 = _pair(_leaf(eph[0]), _leaf(eph[1]));
-        bytes32 h23 = _pair(_leaf(eph[2]), _leaf(eph[3]));
-        uint256 denomination = revenue / 8;
-        require(denomination > 0, "denomination");
-        vmf.prank(creator);
-        uint256 epochId = vault.openEpoch(_pair(h01, h23), denomination, 4);
-        bytes32[] memory proof = new bytes32[](2);
-        proof[0] = _leaf(eph[1]);
-        proof[1] = h23;
+        address operator = address(0x635ecFD441Fd12c28280934A03d79a901088cAB2);
+        uint256 epochId = vault.epochCount() + 1;
+        address[] memory eph = new address[](16);
+        bytes32[] memory level = new bytes32[](16);
+        for (uint256 i = 0; i < 16; ++i) {
+            eph[i] = vmf.addr(0xFEED + i);
+            level[i] = vault.leafOf(epochId, eph[i]);
+        }
+        bytes32[] memory proof = new bytes32[](4);
+        uint256 pos = 0;
+        for (uint256 depth = 0; depth < 4; ++depth) {
+            proof[depth] = level[pos ^ 1];
+            bytes32[] memory next = new bytes32[](level.length / 2);
+            for (uint256 i = 0; i < next.length; ++i) next[i] = _pair(level[i * 2], level[i * 2 + 1]);
+            level = next; pos /= 2;
+        }
+        // Standard denomination within 25% epoch cap: budget = denom*16 <= revenue/4.
+        uint256[6] memory cand = [uint256(5 ether), 2 ether, 1 ether, 0.5 ether, 0.2 ether, 0.1 ether];
+        uint256 denomination;
+        for (uint256 i = 0; i < 6; ++i) {
+            if (cand[i] * 64 <= revenue) { denomination = cand[i]; break; }
+        }
+        require(denomination > 0, "revenue too small for standard epoch");
+        vmf.prank(operator);
+        uint256 opened = vault.openEpoch(level[0], keccak256("fork-leaf-list"), denomination, 16);
+        require(opened == epochId, "epoch id");
+        vmf.warp(block.timestamp + 1 days + 1); // challenge period
         address stealth = address(0x57EA77);
         vault.claim(epochId, eph[0], stealth, proof, _sig(vault, epochId, stealth));
         require(IERC20(MOCK_USD).balanceOf(stealth) == denomination, "stealth claimed");
-    }
-
-    function _leaf(address e) internal pure returns (bytes32) {
-        return keccak256(abi.encode(e));
     }
 
     function _pair(bytes32 a, bytes32 b) internal pure returns (bytes32) {

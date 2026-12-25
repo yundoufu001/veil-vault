@@ -37,20 +37,22 @@ This is not a ZK system and does not claim to be one.
 What it does protect: reward amounts no longer reveal position size, and a
 claim does not have to land in the wallet that earned it.
 
-## Live testnet deployment (chain 97, 2026-12-23)
+## Live testnet deployment v3 (chain 97, 2026-12-25)
 
 | Item | Address / tx |
 |---|---|
-| VeilVaultFactory | `0x845C660FabE57881568a8F7510e50F53Ed120DC7` |
-| VeilLauncherFactory | `0xC2598822eB6AfB5b484Dac867b4dBB68412e55FF` |
-| Launcher | `0x6f70a2f8CeFF787bBf613109E3CC58DDF6F83fCe` |
-| Tax token (VEIL) | `0x6439880521e0aa8C10137Ebe0F0263C627A17777` |
-| Pool | `0x7d8853b8EdAF23E398802e3026b329d1F783fDBc` |
-| VeilVault | `0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E` |
-| Launch tx | `0xb515b825cfbb1c4fe98e6cbf2344e95ebfcd5468740cc55683fd993820279852` |
-| Tax dispatch tx | `0x6ecbeed326316f190762d722781742444c22d604e9ed269dd6d61565b33acc55` (244.21 MockUSD into the vault) |
-| Epoch 1 open tx | `0x132975d9767169ce202efd5426be37489bbbfa0d1b5637b443649d38e24c68b1` |
-| Stealth claim tx | `0x1661ebe43b8f6700ec31576b0a678b24c13bfbbe625ec1f20db4817fa86895b1` (30.526 MockUSD, 1 of 4 leaves claimed) |
+| VeilVaultFactory | `0x05E1A4Ffbe2e8675bba36d02fE4Fb966f47BC76C` |
+| VeilLauncherFactory | `0xb9D8332163745BF73903F780e42C09e0b778eea8` |
+| Launcher | `0x76009803634Fa8B8e1a6CD84aB7Ef68f3ce77050` |
+| Tax token (VEIL) | `0x5434D2446F67FEFB47E56AFEC77A0F2E65537777` |
+| Pool | `0x254290B232E1796D87dFB46E4e1C13e0df7De0ED` |
+| VeilVault | `0xe5F26f6B46357307EC75Ad0e52c337B8116D3e91` |
+| Launch tx | `0xf31c11e5cc9445b88c4aee32ce890379efe63ce4e4f7c845cc8e153b98df20ca` |
+| Tax dispatch tx | `0x098fae9fc483d7a5a851e4abbf74ad0e20fe77605ec17820b4de23a37aca5dfe` (311.740 MockUSD into the vault) |
+| Epoch 1 open tx | `0x83d14c9d3017264fbf5fc3c34858e1a64b98277cd63051ae5c145bb860b8a461` |
+| Contributor claim tx | `0x6dc763439a6012400e1823b4810bffaf7366cfcba1b6b4bebef3d24c2f5dae35` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
+| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period; stealth claim after challenge (pending, not yet claimed) |
+| Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 
 The demo quote asset is MockUSD
 (`0x190C989D5665a0e404B444b53CAE9AbCfb600157`, anyone can mint; Portal quote
@@ -70,8 +72,13 @@ price $1). Native BNB quotes are also supported by the contracts.
 - `contracts/script/deploy.py` — end-to-end testnet deployment script
 - `ui/index.html` — zero-dependency preview UI reading live chain-97 state
 - `ui/veil-vault.zip` — Flap vault-component-template package
-  (sha256 `2d725912f46a43c3adc537a3ca231435ca4db16eb0ce054d92de67f578ac54f4`,
+  (sha256 `4fa7cd4e590ebeac220c93ee44843f2e1da58dd4aa1d0b81178ddc590c064c29`,
   `vault:verify-package` passed; preview link pending Flap team Workbench)
+- `launcher-component/veil-launcher/` — Launcher detail component source
+  (`launcher-detail/v1`, three files, bound to the v3 LauncherFactory;
+  `launcher:check-source` passed)
+- `ui/veil-launcher.zip` — packaged Launcher component
+  (sha256 `97cb792f3d4ca46a9d126609b24a303861c8085ae6bca5b7758e78b731623210`)
 - `docs/` — preview screenshots
 
 Launcher and Vault are non-upgradeable.

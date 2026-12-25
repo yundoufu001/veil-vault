@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "kind": "launcher-ui",
+  "artifactId": "veil-launcher",
+  "name": "VeilVault Launcher",
+  "chainId": 97,
+  "factoryAddress": "0xb9D8332163745BF73903F780e42C09e0b778eea8",
+  "configContract": "launcher-detail/v1",
+  "surfaces": ["launcher-ui"],
+  "entry": "Component.tsx",
+  "reads": {
+    "raised": { "functionName": "raised", "returns": "uint256" },
+    "targetRaise": { "functionName": "targetRaise", "returns": "uint256" },
+    "saleDeadline": { "functionName": "saleDeadline", "returns": "uint256" },
+    "launched": { "functionName": "launched", "returns": "bool" },
+    "cancelled": { "functionName": "cancelled", "returns": "bool" },
+    "token": { "functionName": "token", "returns": "address" },
+    "pool": { "functionName": "pool", "returns": "address" },
+    "boughtTokens": { "functionName": "boughtTokens", "returns": "uint256" }
+  }
+}

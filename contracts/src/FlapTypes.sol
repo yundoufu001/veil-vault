@@ -73,6 +73,26 @@ struct LauncherRecord {
     address launcherFactory;
 }
 
+/// @notice Portal creation-floor precheck params (docs.flap.sh Build an Indexer;
+///         ABI verified live against chain-97 Portal 2026-12-25).
+struct GraduationFloorParams {
+    address quoteToken;
+    uint256 quotePriceUsd;
+    uint256 poolQuote;
+    uint256 poolToken;
+    uint256 totalSupply;
+    address vaultFactory;
+}
+
+struct GraduationFloorResult {
+    bool meetsFloor;
+    uint256 floorUsdWad;
+    uint256 quoteUsdWad;
+    uint256 multiplierBps;
+    bool meetsCreateFloor;
+    uint256 createFloorUsdWad;
+}
+
 /// @notice The Portal calls VeilVault's launcher / factories make or answer.
 interface IPortal {
     function SALT_LOCK_FEE() external view returns (uint256);
@@ -85,6 +105,8 @@ interface IPortal {
     function newLauncher(address launcherFactory, bytes calldata data) external payable returns (address launcher);
     function getLauncher(address launcher) external view returns (LauncherRecord memory record);
     function getLaunchVault(address token) external view returns (address vault, address vaultFactory);
+    function launchQuoteConfig(uint8 kind, address quoteToken) external view returns (bool enabled, uint256 quotePriceUsd);
+    function graduationFloorV2(GraduationFloorParams calldata params) external view returns (GraduationFloorResult memory);
 }
 
 // ---- UI schema structs (Flap renders forms/panels from these) ----

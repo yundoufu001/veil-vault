@@ -2,54 +2,53 @@
 pragma solidity ^0.8.26;
 
 import {
-    IPortal,
-    CreateTaxTokenParams,
-    CreatorBuyParams,
-    FeeConfig,
-    FeeConfigVault,
-    FeeSlotType,
-    Distribution,
-    DistributionTarget,
-    Str,
-    IERC20
+    IPortal, CreateTaxTokenParams, CreatorBuyParams, FeeConfig, FeeConfigVault,
+    FeeSlotType, Distribution, DistributionTarget, Str, IERC20
 } from "./FlapTypes.sol";
 
 /// @notice Payload passed to Portal.newLauncher(factory, abi.encode(VeilConfig)).
+///         Field order/types mirror launcherDataSchema() official field types:
+///         string/string/metadata(string)/string(salt hex)/amount:BNB(uint256)/
+///         select:uint16(sale days)/select:uint16(claim days)/address/address.
 struct VeilConfig {
     string name;
     string symbol;
     string meta;
-    bytes32 salt;
+    string saltHex;
     uint256 targetRaise;
-    uint256 saleDuration;
-    uint256 claimWindow;
+    uint16 saleDays;
+    uint16 claimDays;
     address quoteToken;
+    address operator;
 }
 
 /// @title VeilLauncher
-/// @notice Raises native BNB to a fixed target, then launches a Flap Pool Launch tax
-///         token in the same transaction that completes the raise. The whole supply
-///         seeds the V2 pool (no reserved remainder); 90% of tax revenue goes to the
-///         paired VeilVault (uniform-denomination privacy reward epochs), 10% is
-///         burned. If the deadline passes below target, contributors refund in full.
-///
-///         Portal mechanics honoured here: the Launcher locks its own salt in its
-///         constructor (locker must equal the Launcher), launches exactly once, and
-///         sends exactly poolQuote as the launch value (no creator buy).
+/// @notice Raises quote to a fixed target, then launches a Flap Pool Launch tax
+///         token in the completing transaction. The raise splits 50/50:
+///         poolQuote seeds the pool, creatorBuyQuote buys in the same launch
+///         transaction at the opening price and is custodied here for
+///         contributors to claim pro-rata (claimContributor) — contributors
+///         are not zero-allocation donors and snipers cannot front-run the
+///         contributor allocation (antiSniperMode must be 0 per Flap rules).
+///         Buy/sell tax 10%/10% for 30 days; 90% of tax to VeilVault, 10% burned.
+///         Missed target or creator/guardian cancellation refunds in full.
 contract VeilLauncher {
     uint256 public constant TOTAL_SUPPLY = 1_000_000 ether;
     uint16 public constant VAULT_SLOT_BPS = 9000;
     uint16 public constant BUY_TAX_BPS = 1000;
     uint16 public constant SELL_TAX_BPS = 1000;
 
-    address public immutable hub;
-    address public immutable creator;
-    address public immutable vaultFactory;
-    address public immutable quoteToken;
-    bytes32 public immutable launchSalt;
-    uint256 public immutable targetRaise;
-    uint256 public immutable saleDeadline;
-    uint256 public immutable claimWindow;
+    address public hub;
+    address public creator;
+    address public guardian;
+    address public vaultFactory;
+    address public quoteToken;
+    address public operator;
+    bytes32 public launchSalt;
+    uint256 public targetRaise;
+    uint256 public saleDeadline;
+    uint256 public claimWindow;
+    bool public initialized;
 
     string public name;
     string public symbol;
@@ -57,15 +56,20 @@ contract VeilLauncher {
 
     uint256 public raised;
     mapping(address account => uint256 amount) public contributions;
+    mapping(address account => bool done) public contributorClaimed;
+    uint256 public boughtTokens;
 
     bool public launched;
     bool public launching;
+    bool public cancelled;
     address public token;
     address public pool;
 
-    event Contributed(address indexed account, uint256 amount);
-    event Launched(address indexed token, address indexed pool);
+    event Contributed(address indexed account, uint256 amount, uint256 raisedAfter);
+    event Launched(address indexed token, address indexed pool, uint256 boughtTokens);
     event Refunded(address indexed account, uint256 amount);
+    event Cancelled(address indexed by);
+    event ContributorClaimed(address indexed account, uint256 amount);
 
     error InvalidConfig();
     error SaleClosed();
@@ -75,70 +79,109 @@ contract VeilLauncher {
     error RefundUnavailable();
     error NothingToRefund();
     error TransferFailed();
+    error AlreadyInitialized();
+    error NotCreatorOrGuardian();
+    error NotLaunched();
+    error AlreadyClaimed();
+
+    constructor() {
+        initialized = true; // disable initializers on implementation
+    }
 
     /// @dev msg.value must be exactly the Portal salt-lock fee, forwarded by the
-    ///      factory from Portal.newLauncher; the Launcher pays it itself so the
-    ///      lock is recorded against this contract.
-    constructor(address hub_, address creator_, address vaultFactory_, VeilConfig memory c) payable {
-        if (hub_ == address(0) || creator_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
-        if (c.salt == bytes32(0) || c.targetRaise == 0 || c.saleDuration == 0 || c.claimWindow == 0) {
-            revert InvalidConfig();
-        }
+    ///      factory; the Launcher (proxy) pays it so the lock records against it.
+    function initialize(address hub_, address creator_, address guardian_, address vaultFactory_, VeilConfig memory c) external payable {
+        if (initialized) revert AlreadyInitialized();
+        if (hub_ == address(0) || creator_ == address(0) || guardian_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
+        if (c.operator == address(0) || c.operator == creator_) revert InvalidConfig(); // operator != creator
+        if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
-
+        bytes32 salt = _parseSalt(c.saltHex);
+        initialized = true;
         hub = hub_;
         creator = creator_;
+        guardian = guardian_;
         vaultFactory = vaultFactory_;
         quoteToken = c.quoteToken;
-        launchSalt = c.salt;
+        operator = c.operator;
+        launchSalt = salt;
         targetRaise = c.targetRaise;
-        saleDeadline = block.timestamp + c.saleDuration;
-        claimWindow = c.claimWindow;
+        saleDeadline = block.timestamp + uint256(c.saleDays) * 1 days;
+        claimWindow = uint256(c.claimDays) * 1 days;
         name = c.name;
         symbol = c.symbol;
         meta = c.meta;
-
         uint256 fee = IPortal(hub_).SALT_LOCK_FEE();
         if (msg.value != fee) revert InvalidConfig();
-        IPortal(hub_).lockSalt{value: fee}(c.salt, 0);
+        IPortal(hub_).lockSalt{value: fee}(salt, 0);
     }
 
-    /// @notice Contribute native BNB (only when quoteToken is native).
+    function _parseSalt(string memory s) internal pure returns (bytes32) {
+        bytes memory b = bytes(s);
+        uint256 start = 0;
+        if (b.length == 66 && b[0] == "0" && (b[1] == "x" || b[1] == "X")) start = 2;
+        else if (b.length != 64) revert InvalidConfig();
+        uint256 v;
+        for (uint256 i = 0; i < 64; ++i) {
+            uint8 ch = uint8(b[start + i]);
+            uint256 nib;
+            if (ch >= 48 && ch <= 57) nib = ch - 48;
+            else if (ch >= 97 && ch <= 102) nib = ch - 87;
+            else if (ch >= 65 && ch <= 70) nib = ch - 55;
+            else revert InvalidConfig();
+            v = (v << 4) | nib;
+        }
+        if (v == 0) revert InvalidConfig();
+        return bytes32(v);
+    }
+
+    function poolQuoteAmount() public view returns (uint256) { return targetRaise / 2; }
+    function creatorBuyAmount() public view returns (uint256) { return targetRaise - targetRaise / 2; }
+
     function contribute() external payable {
         if (quoteToken != address(0)) revert InvalidConfig();
         _contribute(msg.value);
     }
 
-    /// @notice Contribute ERC20 quote (approve this contract first).
     function contributeQuote(uint256 amount) external {
         if (quoteToken == address(0)) revert InvalidConfig();
         if (launching) revert LaunchInProgress();
-        if (launched || block.timestamp >= saleDeadline) revert SaleClosed();
+        if (launched || cancelled || block.timestamp >= saleDeadline) revert SaleClosed();
         if (amount == 0) revert ZeroContribution();
         if (raised + amount > targetRaise) revert TargetExceeded();
         uint256 beforeBal = IERC20(quoteToken).balanceOf(address(this));
         if (!_safeTransferFrom(quoteToken, msg.sender, address(this), amount)) revert TransferFailed();
         uint256 received = IERC20(quoteToken).balanceOf(address(this)) - beforeBal;
-        // Credit only what actually arrived (fee-on-transfer safe); a shortfall
-        // simply leaves the raise below target instead of over-crediting.
         _contribute(received);
     }
 
     function _contribute(uint256 amount) private {
         if (launching) revert LaunchInProgress();
-        if (launched || block.timestamp >= saleDeadline) revert SaleClosed();
+        if (launched || cancelled || block.timestamp >= saleDeadline) revert SaleClosed();
         if (amount == 0) revert ZeroContribution();
         if (raised + amount > targetRaise) revert TargetExceeded();
-
         raised += amount;
         contributions[msg.sender] += amount;
-        emit Contributed(msg.sender, amount);
-
+        emit Contributed(msg.sender, amount, raised);
         if (raised == targetRaise) _launch();
     }
 
+    /// @notice Independent launch retry once the target is met.
+    function launch() external {
+        if (launched || cancelled || raised != targetRaise) revert SaleClosed();
+        _launch();
+    }
+
+    /// @notice Creator/guardian early cancellation before launch; full refunds.
+    function cancel() external {
+        if (msg.sender != creator && msg.sender != guardian) revert NotCreatorOrGuardian();
+        if (launched || cancelled) revert SaleClosed();
+        cancelled = true;
+        emit Cancelled(msg.sender);
+    }
+
     function refund() external {
-        if (launched || raised == targetRaise || block.timestamp < saleDeadline) revert RefundUnavailable();
+        if (launched || (!cancelled && block.timestamp < saleDeadline)) revert RefundUnavailable();
         uint256 amount = contributions[msg.sender];
         if (amount == 0) revert NothingToRefund();
         contributions[msg.sender] = 0;
@@ -153,6 +196,22 @@ contract VeilLauncher {
         emit Refunded(msg.sender, amount);
     }
 
+    /// @notice Pro-rata share of the same-transaction creator-buy allocation.
+    function contributorAllocation(address account) public view returns (uint256) {
+        if (!launched || targetRaise == 0) return 0;
+        return boughtTokens * contributions[account] / targetRaise;
+    }
+
+    function claimContributor() external {
+        if (!launched) revert NotLaunched();
+        if (contributorClaimed[msg.sender]) revert AlreadyClaimed();
+        uint256 amount = contributorAllocation(msg.sender);
+        if (amount == 0) revert NothingToRefund();
+        contributorClaimed[msg.sender] = true;
+        if (!_safeTransfer(token, msg.sender, amount)) revert TransferFailed();
+        emit ContributorClaimed(msg.sender, amount);
+    }
+
     function _launch() private {
         CreateTaxTokenParams memory p;
         p.name = name;
@@ -162,18 +221,17 @@ contract VeilLauncher {
         p.salt = launchSalt;
         p.quoteToken = quoteToken;
         p.dexId = 0;
-        p.poolQuote = targetRaise;
-        p.poolToken = TOTAL_SUPPLY; // whole supply seeds the pool; no remainder
+        p.poolQuote = poolQuoteAmount();
+        p.poolToken = TOTAL_SUPPLY;
         p.buyTaxRate = BUY_TAX_BPS;
         p.sellTaxRate = SELL_TAX_BPS;
         p.taxDuration = 30 days;
         p.antiFarmerDuration = 1 days;
         p.feeConfigs = _feeConfigs();
-        p.antiSniperMode = 0;
+        p.antiSniperMode = 0; // Flap hard constraint
         p.exemptWindow = 0;
         p.exemptAddrs = new address[](0);
-        p.creatorBuyQuote = 0;
-        // Creator-display extension: show the human creator, not this contract.
+        p.creatorBuyQuote = creatorBuyAmount();
         p.extensionID = keccak256("flap.extension.creator.v1");
         p.extensionData = abi.encode(creator);
         p.commissionReceiver = address(0);
@@ -183,27 +241,26 @@ contract VeilLauncher {
         dist.strategy = address(0);
         dist.amount = 0;
         dist.configData = "";
-
-        CreatorBuyParams memory noBuy;
+        CreatorBuyParams memory buy;
+        buy.minOutputAmount = 0;
+        buy.permitData = "";
 
         launching = true;
         uint256 launchValue = 0;
         if (quoteToken == address(0)) {
-            launchValue = targetRaise;
+            launchValue = targetRaise; // poolQuote + creatorBuyQuote exactly
         } else {
-            // ERC20 quote: Portal pulls poolQuote via transferFrom.
             if (!_safeApprove(quoteToken, hub, targetRaise)) revert TransferFailed();
         }
-        (address token_, address pool_) = IPortal(hub).launchTaxTokenV2{value: launchValue}(p, dist, noBuy);
+        (address token_, address pool_) = IPortal(hub).launchTaxTokenV2{value: launchValue}(p, dist, buy);
         launching = false;
-
         launched = true;
         token = token_;
         pool = pool_;
-        emit Launched(token_, pool_);
+        boughtTokens = IERC20(token_).balanceOf(address(this));
+        emit Launched(token_, pool_, boughtTokens);
     }
 
-    // Optional-return ERC20 helpers (USDT-style no-return tokens included).
     function _safeCall(address tkn, bytes memory data) private returns (bool) {
         (bool ok, bytes memory ret) = tkn.call(data);
         return ok && (ret.length == 0 || abi.decode(ret, (bool)));
@@ -223,30 +280,23 @@ contract VeilLauncher {
         fees[0] = FeeConfig({
             feeType: FeeSlotType.VAULT,
             bps: VAULT_SLOT_BPS,
-            configData: abi.encode(
-                FeeConfigVault({
-                    vaultFactory: vaultFactory,
-                    vaultData: abi.encode(address(this), creator, claimWindow, quoteToken)
-                })
-            )
+            configData: abi.encode(FeeConfigVault({
+                vaultFactory: vaultFactory,
+                vaultData: abi.encode(address(this), operator, claimWindow, quoteToken)
+            }))
         });
         fees[1] = FeeConfig({feeType: FeeSlotType.DEFLATION, bps: 10000 - VAULT_SLOT_BPS, configData: ""});
     }
 
-    /// @notice Flap v1 launcher description JSON (display only).
     function description() external view returns (string memory) {
         return string.concat(
-            '{"v":1,"name":"',
-            Str.escapeJson(name),
-            '","symbol":"',
-            Str.escapeJson(symbol),
-            '","quoteToken":"',
-            Str.toHex(quoteToken),
-            '","targetRaise":"',
-            Str.toString(targetRaise),
-            '","poolTokenRatio":"1000000000000000000","titleZh":"VeilVault privacy rewards","titleEn":"VeilVault privacy rewards",',
-            '"summaryZh":"Tax revenue funds uniform-denomination privacy reward epochs claimed to stealth addresses.",',
-            '"summaryEn":"Tax revenue funds uniform-denomination privacy reward epochs claimed to stealth addresses."}'
+            '{"v":1,"name":"', Str.escapeJson(name),
+            '","symbol":"', Str.escapeJson(symbol),
+            '","quoteToken":"', Str.toHex(quoteToken),
+            '","targetRaise":"', Str.toString(targetRaise),
+            unicode'","poolTokenRatio":"1000000000000000000","titleZh":"VeilVault 隐私奖励","titleEn":"VeilVault privacy rewards",',
+            unicode'"summaryZh":"募资一半入池一半同交易代买按贡献分配；90% 税费进金库做统一面额隐私奖励 epoch，10% 销毁；买/卖税各 10% 共 30 天；未达标或取消全额退款。",',
+            '"summaryEn":"Half the raise seeds the pool, half buys in the launch tx for pro-rata contributor claims; 90% of tax funds uniform-denomination privacy reward epochs, 10% burned; 10%/10% tax for 30 days; missed target or cancellation refunds in full."}'
         );
     }
 }

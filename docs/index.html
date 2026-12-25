@@ -26,16 +26,16 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 
 <div class="grid">
 <div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s">Open · deadline 2027-01-01 CST (7-day claim window)</div></div>
-<div class="card"><div class="k">Uniform denomination</div><div class="v">30.526</div><div class="s">MockUSD per claim — same for everyone</div></div>
+<div class="card"><div class="k">Uniform denomination</div><div class="v">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
 <div class="card"><div class="k">Claims</div><div class="v">1 / 4</div><div class="s">leafCount 4 · claimedCount 1</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">30.526</div><div class="s">MockUSD · unallocated 122.105</div></div>
+<div class="card"><div class="k">Epoch 1 total</div><div class="v" id="claimed">2.0</div><div class="s">MockUSD x16 leaves · unallocated 279.740 · challenge period</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><code>0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E</code></div>
-<div class="row"><span>Tax token</span><code>0x6439880521e0aa8C10137Ebe0F0263C627A17777</code></div>
-<div class="row"><span>Launcher</span><code>0x6f70a2f8CeFF787bBf613109E3CC58DDF6F83fCe</code></div>
+<div class="row"><span>VeilVault</span><code>0xe5F26f6B46357307EC75Ad0e52c337B8116D3e91</code></div>
+<div class="row"><span>Tax token</span><code>0x5434D2446F67FEFB47E56AFEC77A0F2E65537777</code></div>
+<div class="row"><span>Launcher</span><code>0x76009803634Fa8B8e1a6CD84aB7Ef68f3ce77050</code></div>
 <div class="row"><span>Stealth claim tx</span><code>0x1661ebe43b8f6700ec31576b0a678b24c13bfbbe625ec1f20db4817fa86895b1</code></div>
 <p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, fixed v2 deployment): epochCount=1, totalClaimed=30526356425018485410 wei, unallocated=122105425700073941716 wei.</p>
 <h2 style="margin-top:22px">How it works</h2>
@@ -57,7 +57,7 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="foot">Self-written preview UI wired to the deployed VeilVault interface (claim / openEpoch / unallocated / totalClaimed per vaultUISchema). Official Flap vault-component-template package is in ui/veil-vault.zip (verify passed); Workbench preview link pending Flap team. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E';
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xe5F26f6B46357307EC75Ad0e52c337B8116D3e91';
 async function call(data){const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']})});const j=await r.json();return BigInt(j.result)}
 (async()=>{try{const e=await call('0x829965cc'),t=await call('0xd54ad2a1'),u=await call('0xdf1c455c');
 document.getElementById('epoch').textContent=e.toString();
