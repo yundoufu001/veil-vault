@@ -55,28 +55,30 @@ This is not a ZK system and does not claim to be one.
 What it does protect: reward amounts no longer reveal position size, and a
 claim does not have to land in the wallet that earned it.
 
-## Live testnet deployment v5 (chain 97, 2026-12-25)
+## Live testnet deployment v6 (chain 97, 2026-12-25)
 
 | Item | Address / tx |
 |---|---|
-| VeilVaultFactory | `0xBfA715C8141e6142e8413223b1fF8Da98Ca434d8` |
-| VeilLauncherFactory | `0xa0E60a1D274A5AE02E8FFF0779658e66213F988C` |
-| Launcher | `0x7e944eb97C1De2C2C7A51da000163e7329F33E29` |
-| Tax token (VEIL) | `0xa62FD87e4669643F37efBC2723B59868e5187777` |
-| Pool | `0x35faaAd53cA7B8Da1bA95Ba6984fF8bA8827F5cE` |
-| VeilVault | `0xFA939e3f7656d449270b16C03631020D50C5F1D6` |
-| Launch tx | `0xf477b04d7cfc4362dc17b2e5a716a2d7d97d4412efe0c8ea7829c75ea4ff494f` |
-| Tax dispatch tx | `0xe0b66765c7a79c34f6b8d22e79a223281ef99c6b7ebd5bed011b7eab8b071b75` (311.740 MockUSD into the vault) |
-| Contributor claim tx | `0xde79bd78c36b05961e5c65ca4ae2cc5bdb27a5774faa4c65523a76f7034febe7` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
-| Epoch 1 open tx | `0x8cbbe61731cf36398fdacbc92614e7f492511e5016a260c471e4968abd4be7f4` |
-| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period; as of 2026-12-25, 0/16 claimed; claims open 2026-12-26 17:47:18 CST (on-chain claimStart), unallocated 279.740 MockUSD |
+| VeilVaultFactory | `0x6c4114B9f4ae11323a8d706f9EC01515fA8e3A65` |
+| VeilLauncherFactory | `0x32eFDC26cc6170132f8E5DF956844D868A8fAde8` |
+| Launcher | `0xdC63b387b682e6C14f4497F7251697f91b3667bE` |
+| Tax token (VEIL) | `0x2f57b4f39D9040AB74173e3371f2d4bB42a27777` |
+| Pool | `0x442B823175e19FFc67Ff3f21BF84136321E13Fce` |
+| VeilVault | `0xBF6e2Ef377F5477C344218293f76e2A748a176A6` |
+| Launch tx | `0xa4b755114c2c95624d6eebfb538ffcf333c2efecb96c1becb74b605a594e29ee` |
+| Tax dispatch tx | `0x0abb6135e500215701d4eb89aae85c32cd10392b76532e844067e225a725ceba` (276.713 MockUSD into the vault) |
+| Contributor claim tx | `0x6b5dc9cd823b35baafc12ae6b4b06e824d4e241d2044996d105f0500fd7eb1d6` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
+| Epoch 1 open tx | `0xf95ee628b0807daf8cc07bd1e11d2d1518eb74a6d4405e3e0ab1c5623070a028` |
+| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period; as of 2026-12-25, 0/16 claimed; claims open 2026-12-26 18:17:57 CST (on-chain claimStart), unallocated 244.713 MockUSD |
 | Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 
-Historical note: v5 supersedes the earlier testnet deployments (v3/v4)
-after a bug-hunt round fixed accounting-phantom quota on balance recovery,
-one-time ephemeral/stealth enforcement, serialised challenge periods, and
-guardian operator/guardian rotation. Earlier addresses are historical only,
-not the current deployment.
+Historical note: v6 supersedes the earlier testnet deployments (v3/v4/v5)
+after bug-hunt rounds fixed accounting-phantom quota on balance recovery,
+one-time ephemeral/stealth enforcement, serialised challenge periods,
+guardian operator/guardian rotation, two-step guardian rotation, cross-kind
+beacon upgrade rejection, contract-wallet refund/claim redirection, and
+role-collision checks. Earlier addresses are historical only, not the
+current deployment.
 
 The demo quote asset is MockUSD
 (`0x190C989D5665a0e404B444b53CAE9AbCfb600157`, anyone can mint; Portal quote
@@ -103,10 +105,10 @@ price $1). Native BNB quotes are also supported by the contracts.
   requires `eth_hash` (pip `eth-hash`) or `pysha3` for Keccak-256 — not
   NIST SHA3)
 - `ui/index.html` — zero-dependency preview UI reading live chain-97 state
-- `ui/veil-vault.zip` — Flap vault-component package for v5
-  (sha256 `fa57f7ebced07a5427d8148f72bed9c347039c9b1d44772a026483fa7e58c62d`,
-  18,389 bytes, artifactId `vaultui_veil-vault_01MAP9QW9XRBJ55QF6GDKGZVP2`;
-  bound to the v5 LauncherFactory/token below). The component wires real
+- `ui/veil-vault.zip` — Flap vault-component package for v6
+  (sha256 `09b77284b912c346e40614fe1af27bca10dc7423527c9c786ee50399a2b142d4`,
+  18,638 bytes, artifactId `vaultui_veil-vault_01MAPBJZVGVX9H5FW6394MH1Q8`;
+  bound to the v6 LauncherFactory/token below). The component wires real
   vault reads (epoch, denomination, claimed count, unallocated revenue,
   operator/guardian) and the stealth claim action (epochId, ephemeral,
   stealth recipient, Merkle proof, signature) through the Flap SDK
@@ -120,14 +122,14 @@ price $1). Native BNB quotes are also supported by the contracts.
   (Component.tsx / VaultABI.ts / i18n.json / manifest.json, same files
   as inside `ui/veil-vault.zip`). Manifest binding is factory-scoped:
   `factoryAddress` is the VeilLauncherFactory
-  `0xa0E60a1D274A5AE02E8FFF0779658e66213F988C` (the factory that created
+  `0x32eFDC26cc6170132f8E5DF956844D868A8fAde8` (the factory that created
   this launcher/token pair, with the 7777-suffix VEIL token as proof
   token), not the VeilVaultFactory; the Workbench injects the vault
   address at runtime.
 - `launcher-component/veil-launcher/` — Launcher detail component source
-  (`launcher-detail/v1`, three files, bound to the v5 LauncherFactory)
+  (`launcher-detail/v1`, three files, bound to the v6 LauncherFactory)
 - `ui/veil-launcher.zip` — packaged Launcher component
-  (sha256 `cc5860f3eca03cb77ad67c2afae000aaddc9dfa03da55cab7981f41a1bfdd8f5`, 2,977 bytes)
+  (sha256 `63d1f92640c2b1ed9539fbcc92b09ba1c42df9f05ee92581b98f78cc69a2dc3d`, 2,976 bytes)
 - `docs/` — `docs/index.html` is the same read-only preview App;
   `docs/preview.png` is a self-written App preview card, not a Flap
   Workbench screenshot (the earlier duplicate `official-preview.png`
@@ -144,7 +146,8 @@ template checkout, not standalone from this repo.
 
 Launcher and Vault are beacon proxies: implementations are upgradeable
 only by the Guardian through the factory (`upgradeVaultImplementation` /
-launcher beacon). This is a trust assumption, disclosed, not hidden.
+`upgradeLauncherImplementation`; each beacon pins its implementation kind,
+cross-kind upgrades revert). This is a trust assumption, disclosed, not hidden.
 
 ## Tests
 
@@ -157,9 +160,10 @@ forge test
 BSC_TESTNET_RPC_URL=<your testnet RPC> forge test --match-contract VeilFork
 ```
 
-37 tests PASS, 0 failed, 0 skipped at v5 deployment time (2026-12-25):
-15 unit/fuzz tests in `Veil.t.sol`, 21 attacker-perspective tests in
-`VeilAttack.t.sol`, and 1 live Portal fork test in `VeilFork.t.sol`.
+44 tests PASS, 0 failed, 0 skipped at v6 deployment time (2026-12-25):
+15 unit/fuzz tests in `Veil.t.sol`, 28 attacker-perspective tests in
+`VeilAttack.t.sol`, and 1 live Portal fork test in `VeilFork.t.sol`
+(fork run with a freshly mined salt via `VEIL_FORK_SALT_HEX`).
 Coverage includes double-claim, forged-proof and stranger-key reverts,
 recipient-redirect revert, epoch budget/close refunds, denomination
 conservation fuzz (256 runs configured in `foundry.toml`), ERC20-quote
@@ -181,10 +185,10 @@ forge build
 pip install web3 eth-account eth-keys eth-hash eth-abi
 mkdir -p secrets   # git-ignored; never commit this directory
 # put your testnet-only key in secrets/testnet-wallet.txt as: Private key: 0x...
-# Mine a fresh salt first (script/mine_salt.py) and replace SALT in
-# script/deploy.py — the committed salt is the one already used for v5.
-# Set VEIL_META_CID to a real uploaded metadata CID; the script default
-# is a labelled placeholder, not a CID. Do not set VEIL_OPERATOR to an
+# Mine a fresh salt first (script/mine_salt.py) and pass VEIL_SALT — the
+# committed salt was consumed by an earlier deployment and the script refuses to reuse it.
+# Set VEIL_META_CID to a real uploaded metadata CID (required, no default).
+# Do not set VEIL_OPERATOR to an
 # address whose key is not secrets/operator-key.json (the script signs
 # openEpoch with that file / a freshly generated operator key).
 python script/deploy.py
@@ -197,7 +201,7 @@ period, as a separate step; the script does not fake it.
 
 ## Demo disclosure & guardrails
 
-The v5 demo is self-generated: the 16 epoch leaves and the tax-generating
+The v6 demo is self-generated: the 16 epoch leaves and the tax-generating
 trades are self-traded testnet activity, not organic holders or volume.
 Guardrails: operator must differ from creator and from guardian; epochs need at least 16
 leaves, at most 25% of unallocated per epoch and 50% rolling 7 days, a

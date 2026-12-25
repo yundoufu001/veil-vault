@@ -15,9 +15,13 @@ Input JSON:
   "holders": [{"address": "0x...", "twab": "123", "funder": "0x...", "fresh": true}],
   "ephemerals": [{"holder": "0x...", "ephemeral": "0x..."}]
 }
-Output JSON: sorted leaf hashes, root, leafCount, excluded (address hash +
-reason code), dataHash pinning this exact output. Anyone with the same
-input recomputes the same root. Duplicate ephemeral/holder = hard error.
+Output JSON: sorted leaf hashes, root, leafCount, excluded (ephemeral hash +
+reason code; a hash of the public holder address would be dictionary-
+reversible over the known holder set, the one-time ephemeral is not),
+dataHash pinning this exact output. Anyone with the same input recomputes
+the same root and dataHash regardless of input ordering. Duplicate
+ephemeral/holder, duplicate snapshot rows, zero addresses and
+ephemeral == holder (claim calldata would name the holder) = hard error.
 Requires eth_hash (PC) or pysha3; falls back to a clear error, never SHA3.
 """
 import json
@@ -69,14 +73,36 @@ def merkle_root(leaves):
     return level[0]
 
 
+ZERO = "0x" + "00" * 20
+
+
 def build(inp: dict) -> dict:
     threshold = int(inp["threshold"])
-    holders = {h["address"].lower(): h for h in inp["holders"]}
+    if threshold <= 0:
+        raise ValueError("threshold must be positive")
+    if int(inp["chainId"]) <= 0 or int(inp["epochId"]) <= 0:
+        raise ValueError("chainId/epochId must be positive")
+    if inp["vault"].lower() == ZERO:
+        raise ValueError("vault is the zero address")
+    addr_bytes(inp["vault"])  # validate hex/length early
+    holders = {}
+    for h in inp["holders"]:
+        a = h["address"].lower()
+        addr_bytes(a)
+        if a == ZERO:
+            raise ValueError("zero holder address in snapshot")
+        if a in holders:
+            raise ValueError(f"duplicate snapshot row for holder {a}")
+        if int(h["twab"]) < 0:
+            raise ValueError(f"negative twab for holder {a}")
+        holders[a] = h
     # Shared-funder fresh cluster exclusion (published standard v1):
     # >=3 fresh addresses sharing one funder are all excluded.
     funder_groups = {}
     for h in inp["holders"]:
-        if h.get("fresh") and h.get("funder"):
+        if "fresh" in h and not isinstance(h["fresh"], bool):
+            raise ValueError("fresh must be a boolean, not a truthy string")
+        if h.get("fresh") and h.get("funder") and h["funder"].lower() != ZERO:
             funder_groups.setdefault(h["funder"].lower(), []).append(h["address"].lower())
     clustered = {a for group in funder_groups.values() if len(group) >= 3 for a in group}
 
@@ -91,6 +117,12 @@ def build(inp: dict) -> dict:
             raise ValueError(f"duplicate ephemeral {ephemeral}")
         if holder in seen_holder:
             raise ValueError(f"duplicate holder {holder} (1 leaf per holder)")
+        addr_bytes(ephemeral)
+        addr_bytes(holder)
+        if ephemeral == ZERO or holder == ZERO:
+            raise ValueError("zero ephemeral/holder address (claim would revert)")
+        if ephemeral == holder:
+            raise ValueError("ephemeral == holder: claim calldata would name the holder")
         seen_ephemeral.add(ephemeral)
         seen_holder.add(holder)
         h = holders.get(holder)
@@ -103,7 +135,7 @@ def build(inp: dict) -> dict:
             reason = "SHARED_FUNDER_FRESH_CLUSTER"
         if reason:
             excluded.append({
-                "addressHash": "0x" + keccak(addr_bytes(holder)).hex(),
+                "ephemeralHash": "0x" + keccak(addr_bytes(ephemeral)).hex(),
                 "reason": reason,
             })
             continue
@@ -111,13 +143,31 @@ def build(inp: dict) -> dict:
     if len(leaves) < 16:
         raise ValueError(f"leafCount {len(leaves)} < MIN_LEAVES 16: do not open epoch, accumulate set")
     leaves_sorted = sorted(leaves)
+    excluded.sort(key=lambda x: (x["ephemeralHash"], x["reason"]))
+    # Completeness: qualified holders who never submitted an ephemeral are
+    # counted (not silently omitted); inputHash pins the full snapshot input
+    # so the operator cannot quietly edit twab/funder after publishing.
+    submitted = {e["holder"].lower() for e in inp["ephemerals"]}
+    qualified_no_ephemeral = sum(
+        1 for a, h in holders.items()
+        if int(h["twab"]) >= threshold and a not in clustered and a not in submitted)
+    input_canonical = json.dumps(
+        {"holders": sorted(
+            ({**h, "address": h["address"].lower()} for h in inp["holders"]),
+            key=lambda h: h["address"]),
+         "ephemerals": sorted(
+            ({**e, "holder": e["holder"].lower(), "ephemeral": e["ephemeral"].lower()}
+             for e in inp["ephemerals"]), key=lambda e: e["holder"])},
+        sort_keys=True, separators=(",", ":")).encode()
     out = {
         "ruleVersion": inp["ruleVersion"],
         "snapshotBlock": inp["snapshotBlock"],
-        "threshold": inp["threshold"],
-        "chainId": inp["chainId"],
-        "vault": inp["vault"],
-        "epochId": inp["epochId"],
+        "threshold": str(threshold),
+        "chainId": int(inp["chainId"]),
+        "vault": inp["vault"].lower(),
+        "epochId": int(inp["epochId"]),
+        "inputHash": "0x" + keccak(input_canonical).hex(),
+        "qualifiedNoEphemeral": qualified_no_ephemeral,
         "leafCount": len(leaves_sorted),
         "leaves": ["0x" + x.hex() for x in leaves_sorted],
         "root": "0x" + merkle_root(leaves_sorted).hex(),
@@ -128,6 +178,33 @@ def build(inp: dict) -> dict:
     return out
 
 
+def proof_for(leaves_sorted, leaf_hash):
+    """Merkle proof matching the contract verifier (duplicate-last odd)."""
+    level = list(leaves_sorted)
+    idx = level.index(leaf_hash)
+    proof = []
+    while len(level) > 1:
+        if len(level) % 2:
+            level = level + [level[-1]]
+        proof.append("0x" + level[idx ^ 1].hex())
+        level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
+        idx //= 2
+    return proof
+
+
 if __name__ == "__main__":
     inp = json.load(open(sys.argv[1]))
-    print(json.dumps(build(inp), indent=2))
+    out = build(inp)
+    print(json.dumps(out, indent=2))
+    if len(sys.argv) > 2:  # private per-holder proof packages, never publish
+        leaves_sorted = [bytes.fromhex(x[2:]) for x in out["leaves"]]
+        packages = {}
+        for e in inp["ephemerals"]:
+            lh = leaf(inp["chainId"], inp["vault"], inp["epochId"], e["ephemeral"])
+            if lh in leaves_sorted:
+                packages[e["holder"].lower()] = {
+                    "ephemeral": e["ephemeral"].lower(),
+                    "proof": proof_for(leaves_sorted, lh),
+                }
+        with open(sys.argv[2], "w") as f:
+            json.dump(packages, f, indent=2)

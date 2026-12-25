@@ -62,6 +62,8 @@ contract VeilVault {
     mapping(address ephemeral => bool used) public ephemeralClaimed;
     mapping(address stealth => bool used) public stealthClaimed;
     uint256 public challengeUntil;
+    address public pendingGuardian; // BUG-HUNT-6: two-step guardian rotation
+    uint256[49] private __gap; // append-only storage discipline
 
     event RevenueSynced(uint256 delta, uint256 unallocated);
     event EpochOpened(uint256 indexed epochId, bytes32 root, bytes32 dataHash, uint256 denomination, uint256 leafCount, uint256 claimStart, uint256 deadline);
@@ -70,6 +72,7 @@ contract VeilVault {
     event Claimed(uint256 indexed epochId, address stealthRecipient, uint256 denomination);
     event OperatorRotated(address indexed oldOperator, address indexed newOperator);
     event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
+    event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
 
     error NotOperator();
     error NotGuardian();
@@ -110,7 +113,16 @@ contract VeilVault {
     function initialize(address taxToken_, address quoteToken_, address launcher_, address operator_, address guardian_, uint256 claimWindow_) external {
         if (initialized) revert AlreadyInitialized();
         if (taxToken_ == address(0) || launcher_ == address(0) || operator_ == address(0) || guardian_ == address(0)) revert ZeroAddress();
-        if (operator_ == guardian_ || operator_ == launcher_) revert InvalidEpochParams(); // veto check must be a different party
+        // Veto check must be a different party, and no role may be a contract
+        // in this system that cannot act: guardian == launcher/vault means
+        // veto+rotation can never be called (launcher has no such function),
+        // operator == vault/token means epochs can never open.
+        if (
+            operator_ == guardian_ || operator_ == launcher_ || guardian_ == launcher_
+                || operator_ == address(this) || guardian_ == address(this)
+                || operator_ == taxToken_ || operator_ == quoteToken_
+                || guardian_ == taxToken_ || guardian_ == quoteToken_
+        ) revert InvalidEpochParams();
         if (claimWindow_ < 1 days || claimWindow_ > 90 days) revert InvalidEpochParams();
         initialized = true;
         taxToken = taxToken_;
@@ -204,12 +216,19 @@ contract VeilVault {
     /// @notice Guardian veto during the challenge period only; reserve returns.
     function vetoEpoch(uint256 epochId) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
+        _vetoEpoch(epochId);
+    }
+
+    function _vetoEpoch(uint256 epochId) internal {
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
         if (block.timestamp >= e.claimStart) revert EpochStillOpen(epochId);
         _sync();
         e.closed = true;
-        if (e.claimStart == challengeUntil) challengeUntil = 0; // veto frees the slot
+        // Cooldown, not instant refill: open->veto->open loops would let a
+        // compromised operator burn guardian gas/attention every block and
+        // hide a rug epoch in the flood. 12h still allows a corrected epoch.
+        if (e.claimStart == challengeUntil) challengeUntil = block.timestamp + 12 hours;
         uint256 returned = e.denomination * e.leafCount;
         // A vetoed epoch paid nobody: restore its rolling-window quota so a
         // corrected epoch can re-open, but only if this epoch's budget was
@@ -281,6 +300,14 @@ contract VeilVault {
         if (
             stealthRecipient == ephemeral || stealthRecipient == operator || stealthRecipient == guardian
                 || stealthRecipient == launcher || stealthRecipient == address(this)
+                || stealthRecipient == taxToken || stealthRecipient == quoteToken
+                || stealthRecipient < address(0x100) // precompiles/system: native call succeeds, funds vanish
+        ) revert StealthNotFresh();
+        // An ephemeral that IS a known role/token address names that party in
+        // claim calldata with certainty (builder laziness or key recycling).
+        if (
+            ephemeral == operator || ephemeral == guardian || ephemeral == launcher
+                || ephemeral == address(this) || ephemeral == taxToken || ephemeral == quoteToken
         ) revert StealthNotFresh();
         if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
         nullifierUsed[nullifier] = true;
@@ -329,25 +356,50 @@ contract VeilVault {
     ///         already the trust root (veto + beacon upgrade), so this adds
     ///         no new trust; without it a lost operator key locks all tax
     ///         revenue forever (guardian cannot open epochs by design).
-    function rotateOperator(address newOperator) external {
+    function rotateOperator(address newOperator) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
-        if (newOperator == address(0) || newOperator == guardian || newOperator == launcher || newOperator == operator) {
+        if (
+            newOperator == address(0) || newOperator == guardian || newOperator == launcher
+                || newOperator == operator || newOperator == address(this)
+                || newOperator == taxToken || newOperator == quoteToken
+        ) {
             revert InvalidEpochParams();
+        }
+        // Incident response must stop the bleeding in the same tx: a rug
+        // epoch opened by a compromised operator is vetoed here, not left
+        // for a second guardian tx that may be forgotten.
+        if (epochCount > 0 && block.timestamp < epochs[epochCount].claimStart && !epochs[epochCount].closed) {
+            _vetoEpoch(epochCount);
         }
         emit OperatorRotated(operator, newOperator);
         operator = newOperator;
     }
 
-    /// @notice Guardian rotates itself (key hygiene / move to multisig).
-    ///         Same trust argument as rotateOperator.
+    /// @notice Guardian rotation is two-step: propose here, the pending
+    ///         guardian must acceptGuardian(). A one-step typo/dead-address
+    ///         rotation irreversibly kills veto+rotation+upgrade at once;
+    ///         accept proves the new guardian controls its key and is alive.
     function rotateGuardian(address newGuardian) external {
         if (msg.sender != guardian) revert NotGuardian();
-        if (newGuardian == address(0) || newGuardian == operator || newGuardian == launcher || newGuardian == guardian) {
+        if (
+            newGuardian == address(0) || newGuardian == operator || newGuardian == launcher
+                || newGuardian == guardian || newGuardian == address(this)
+                || newGuardian == taxToken || newGuardian == quoteToken
+        ) {
             revert InvalidEpochParams();
         }
-        emit GuardianRotated(guardian, newGuardian);
-        guardian = newGuardian;
+        pendingGuardian = newGuardian;
+        emit GuardianRotationProposed(guardian, newGuardian);
     }
+
+    function acceptGuardian() external {
+        if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian();
+        emit GuardianRotated(guardian, pendingGuardian);
+        guardian = pendingGuardian;
+        pendingGuardian = address(0);
+    }
+
+    function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
 
     function description() external view returns (string memory) {
         return string.concat(
@@ -376,7 +428,7 @@ contract VeilVault {
         schema.vaultType = "VeilVault";
         schema.description =
             "Privacy reward epochs: claim a uniform standard denomination to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.";
-        schema.methods = new VaultMethodSchema[](10);
+        schema.methods = new VaultMethodSchema[](11);
         VaultMethodSchema memory m;
         m.name = "claim"; m.description = "Claim one epoch denomination to a stealth recipient (relayer-friendly).";
         m.inputs = new FieldDescriptor[](5);
@@ -412,9 +464,10 @@ contract VeilVault {
         m = _simple("rotateOperator", "Guardian: rotate a lost/compromised operator.", true, 1);
         m.inputs[0] = FieldDescriptor("newOperator", "address", "New operator", 0);
         schema.methods[8] = m;
-        m = _simple("rotateGuardian", "Guardian: rotate guardian (e.g. to multisig).", true, 1);
+        m = _simple("rotateGuardian", "Guardian: propose guardian rotation; pending guardian must accept.", true, 1);
         m.inputs[0] = FieldDescriptor("newGuardian", "address", "New guardian", 0);
         schema.methods[9] = m;
+        schema.methods[10] = _simple("acceptGuardian", "Pending guardian: accept rotation (two-step).", true, 0);
     }
 
     function _simple(string memory name, string memory desc, bool write, uint256 nInputs)

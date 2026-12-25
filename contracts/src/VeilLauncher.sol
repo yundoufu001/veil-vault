@@ -64,6 +64,7 @@ contract VeilLauncher {
     bool public cancelled;
     address public token;
     address public pool;
+    uint256[50] private __gap; // append-only storage discipline
 
     event Contributed(address indexed account, uint256 amount, uint256 raisedAfter);
     event Launched(address indexed token, address indexed pool, uint256 boughtTokens);
@@ -93,7 +94,13 @@ contract VeilLauncher {
     function initialize(address hub_, address creator_, address guardian_, address vaultFactory_, VeilConfig memory c) external payable {
         if (initialized) revert AlreadyInitialized();
         if (hub_ == address(0) || creator_ == address(0) || guardian_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
-        if (c.operator == address(0) || c.operator == creator_ || c.operator == guardian_) revert InvalidConfig(); // operator != creator/guardian
+        // Role separation: creator == guardian collapses cancel+veto+upgrade
+        // into one party; operator as hub/factory/launcher can never open epochs.
+        if (
+            c.operator == address(0) || c.operator == creator_ || c.operator == guardian_
+                || creator_ == guardian_ || c.operator == hub_ || c.operator == vaultFactory_
+                || c.operator == address(this)
+        ) revert InvalidConfig();
         if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
         bytes32 salt = _parseSalt(c.saltHex);
@@ -178,11 +185,19 @@ contract VeilLauncher {
         if (msg.sender != creator && msg.sender != guardian) revert NotCreatorOrGuardian();
         if (launching) revert LaunchInProgress();
         if (launched || cancelled) revert SaleClosed();
+        if (block.timestamp >= saleDeadline) revert SaleClosed(); // refunds already open; cancel is pure griefing
         cancelled = true;
         emit Cancelled(msg.sender);
     }
 
-    function refund() external {
+    function refund() external { refundTo(msg.sender); }
+
+    /// @notice Refund to a chosen recipient: a contributor that is a contract
+    ///         wallet rejecting plain native transfers (or an exchange deposit
+    ///         address) would otherwise lock its refund forever. Only the
+    ///         contributor chooses the recipient, so this adds no theft path.
+    function refundTo(address recipient) public {
+        if (recipient == address(0)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (launched || (!cancelled && block.timestamp < saleDeadline)) revert RefundUnavailable();
         uint256 amount = contributions[msg.sender];
@@ -191,9 +206,9 @@ contract VeilLauncher {
         raised -= amount;
         bool ok;
         if (quoteToken == address(0)) {
-            (ok,) = msg.sender.call{value: amount}("");
+            (ok,) = recipient.call{value: amount}("");
         } else {
-            ok = _safeTransfer(quoteToken, msg.sender, amount);
+            ok = _safeTransfer(quoteToken, recipient, amount);
         }
         if (!ok) revert TransferFailed();
         emit Refunded(msg.sender, amount);
@@ -205,14 +220,19 @@ contract VeilLauncher {
         return boughtTokens * contributions[account] / targetRaise;
     }
 
-    function claimContributor() external {
+    function claimContributor() external { claimContributorTo(msg.sender); }
+
+    /// @notice Same contract-wallet rationale as refundTo (e.g. tax-token
+    ///         transfer restrictions on the contributor address itself).
+    function claimContributorTo(address recipient) public {
+        if (recipient == address(0)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (!launched) revert NotLaunched();
         if (contributorClaimed[msg.sender]) revert AlreadyClaimed();
         uint256 amount = contributorAllocation(msg.sender);
         if (amount == 0) revert NothingToRefund();
         contributorClaimed[msg.sender] = true;
-        if (!_safeTransfer(token, msg.sender, amount)) revert TransferFailed();
+        if (!_safeTransfer(token, recipient, amount)) revert TransferFailed();
         emit ContributorClaimed(msg.sender, amount);
     }
 
@@ -292,6 +312,8 @@ contract VeilLauncher {
         });
         fees[1] = FeeConfig({feeType: FeeSlotType.DEFLATION, bps: 10000 - VAULT_SLOT_BPS, configData: ""});
     }
+
+    function veilKind() external pure returns (bytes32) { return keccak256("VeilLauncher"); }
 
     function description() external view returns (string memory) {
         return string.concat(

@@ -2,7 +2,9 @@
 
 Runs where the secrets live (PC). Reads deploy-output.json for the vault,
 secrets/ephemeral-keys.json for the epoch leaves, generates a fresh stealth
-key (saved to secrets/stealth-claim.json, never printed), signs claimDigest
+key per (vault, epoch) (secrets/stealth-claim-<vault>-<epoch>.json, mode
+0600, never printed; reusing one stealth across epochs reverts on-chain and
+links claims), picks the first ephemeral not yet claimed on-chain, signs
 with the ephemeral key, and relays the claim from the testnet wallet.
 Refuses to run before the challenge period ends unless --dry-run, which
 only simulates and reports the expected revert.
@@ -11,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
     os.environ.pop(var, None)
@@ -39,11 +42,28 @@ def main():
     art = json.load(open(os.path.join(BASE, "out", "VeilVault.sol", "VeilVault.json")))
     vault = w3.eth.contract(address=vault_addr, abi=art["abi"])
     challenge_until = vault.functions.challengeUntil().call()
-    print(f"vault={vault_addr} epoch={epoch_id} challenge_until={challenge_until}")
+    epoch = vault.functions.epochs(epoch_id).call()
+    root_onchain, claim_start, deadline, closed = epoch[0], epoch[5], epoch[6], epoch[7]
+    now = w3.eth.get_block("latest")["timestamp"]
+    print(f"vault={vault_addr} epoch={epoch_id} challenge_until={challenge_until} "
+          f"claim_start={claim_start} deadline={deadline} now={now} closed={closed}")
+    if "epoch_root" in out and root_onchain.hex().removeprefix("0x") != out["epoch_root"].removeprefix("0x"):
+        sys.exit("BLOCKED: deploy-output epoch_root does not match on-chain root (wrong vault/file?)")
+    if closed:
+        sys.exit("BLOCKED: epoch already closed")
+    if not dry and now < claim_start:
+        sys.exit(f"BLOCKED: challenge period running until {claim_start}; refusing to burn gas")
+    if now > deadline:
+        sys.exit("BLOCKED: epoch deadline passed")
 
     ephemerals = [Account.from_key(e["key"]) for e in
                   json.load(open(os.path.join(BASE, "secrets", "ephemeral-keys.json")))]
-    eph = ephemerals[0]
+    # First unused ephemeral: always taking [0] makes every rerun / second
+    # claim revert EphemeralReused after paying gas.
+    eph = next((a for a in ephemerals
+                if not vault.functions.ephemeralClaimed(a.address).call()), None)
+    if eph is None:
+        sys.exit("BLOCKED: every ephemeral in secrets/ephemeral-keys.json is already claimed")
 
     def leaf(addr):
         enc = (97).to_bytes(32, "big") + bytes(12) + bytes.fromhex(vault_addr[2:]) \
@@ -57,30 +77,54 @@ def main():
     target = leaf(eph.address)
     proof, level, idx = [], leaves[:], leaves.index(target)
     while len(level) > 1:
+        if len(level) % 2:  # builder duplicates the last leaf on odd levels
+            level = level + [level[-1]]
         proof.append(level[idx ^ 1])
         level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
         idx //= 2
     assert "0x" + level[0].hex() == out["epoch_root"], "root mismatch"
 
-    stealth_path = os.path.join(BASE, "secrets", "stealth-claim.json")
+    stealth_path = os.path.join(
+        BASE, "secrets", f"stealth-claim-{vault_addr.lower()}-{epoch_id}.json")
     if os.path.exists(stealth_path):
         stealth = Account.from_key(json.load(open(stealth_path))["key"])
     else:
         stealth = Account.create()
-        with open(stealth_path, "w") as f:
-            json.dump({"address": stealth.address, "key": stealth.key.hex()}, f)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(stealth_path))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"address": stealth.address, "key": stealth.key.hex()}, f)
+                f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, stealth_path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+    if vault.functions.stealthClaimed(stealth.address).call():
+        sys.exit("BLOCKED: stealth already claimed on-chain; delete the per-epoch "
+                 "stealth file to generate a fresh one (reuse would revert/link)")
     print(f"ephemeral={eph.address} stealth={stealth.address} proof_len={len(proof)}")
 
     digest = vault.functions.claimDigest(epoch_id, stealth.address).call()
     sig = eph.unsafe_sign_hash(digest).signature
     args = [epoch_id, eph.address, stealth.address, proof, bytes(sig)]
 
+    # Simulate first in both modes; classify the revert instead of calling
+    # every failure "expected pre-challenge".
+    try:
+        vault.functions.claim(*args).call({"from": eph.address})
+        print("simulation: claim would succeed")
+    except Exception as exc:
+        msg = str(exc)
+        # Public RPC returns the raw custom-error selector, not the name:
+        # EpochInChallenge(uint256,uint256) = 0x92c4a23c (seen live on v6).
+        if now < claim_start and ("EpochInChallenge" in msg or "92c4a23c" in msg):
+            print(f"simulation reverted as expected pre-challenge: {exc}")
+            if dry:
+                return
+        sys.exit(f"BLOCKED: claim simulation reverted: {exc}")
     if dry:
-        try:
-            vault.functions.claim(*args).call({"from": eph.address})
-            print("DRY-RUN: simulation succeeded (challenge period over)")
-        except Exception as exc:  # expected EpochInChallenge before claimStart
-            print(f"DRY-RUN: simulation reverted as expected pre-challenge: {exc}")
         return
 
     text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
@@ -97,7 +141,9 @@ def main():
                           abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
                                 "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]}])
     print(f"stealth MockUSD balance={usd.functions.balanceOf(stealth.address).call() / 1e18}")
-    with open(os.path.join(BASE, "claim-output.json"), "w") as f:
+    fd = os.open(os.path.join(BASE, "claim-output.json"),
+                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump({"tx": h.hex(), "status": receipt.status, "stealth": stealth.address,
                    "ephemeral": eph.address, "epoch_id": epoch_id, "vault": vault_addr}, f, indent=2)
 

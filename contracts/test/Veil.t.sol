@@ -349,7 +349,7 @@ contract VeilTest {
         (VeilLauncher launcher, VeilVault vault) = _launchVault(keccak256("desc"), 3 ether);
         require(bytes(launcher.description()).length < 4096, "description under 4KB");
         require(bytes(vault.description()).length > 0, "vault description");
-        require(vault.vaultUISchema().methods.length == 10, "ui schema methods");
+        require(vault.vaultUISchema().methods.length == 11, "ui schema methods");
         require(launcherFactory.launcherDataSchema().fields.length == 9, "launcher schema");
         // Official closed field-type table only.
         string[9] memory allowed = ["string","string","metadata","string","amount:BNB","select:uint16:1,7,14,30","select:uint16:1,7,14,30,90","address","address"];

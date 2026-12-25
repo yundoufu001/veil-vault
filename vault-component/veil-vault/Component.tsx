@@ -223,6 +223,20 @@ export default function VeilVault(_props: VaultComponentProps) {
       setError(t("errors.invalidStealth"));
       return;
     }
+    // Freshness guard the contract cannot do: it does not know the holder's
+    // wallet, this UI does. Stealth/ephemeral equal to the connected wallet
+    // (or a known role/vault/token address) links the claim with certainty.
+    const linked = [context.userAddress, snapshot?.operator, snapshot?.guardian, context.vaultAddress, context.tokenAddress]
+      .filter(Boolean)
+      .map((a) => String(a).toLowerCase());
+    if (linked.includes(ephemeral.trim().toLowerCase()) || ephemeral.trim().toLowerCase() === stealth.trim().toLowerCase()) {
+      setError(t("errors.invalidEphemeral"));
+      return;
+    }
+    if (linked.includes(stealth.trim().toLowerCase())) {
+      setError(t("errors.invalidStealth"));
+      return;
+    }
     const proof = proofInput
       .split(/[\s,]+/)
       .map((part) => part.trim())
@@ -420,15 +434,15 @@ export default function VeilVault(_props: VaultComponentProps) {
             <div className="mt-3 grid min-w-0 [&>*]:min-w-0 gap-3 sm:grid-cols-2">
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.epochId")}</span>
-                <Input value={epochIdInput} onChange={(event) => setEpochIdInput(event.target.value)} inputMode="numeric" className="min-w-0" />
+                <Input value={epochIdInput} onChange={(event) => { setEpochIdInput(event.target.value); setSignature(""); }} inputMode="numeric" className="min-w-0" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.ephemeral")}</span>
-                <Input value={ephemeral} onChange={(event) => setEphemeral(event.target.value)} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
+                <Input value={ephemeral} onChange={(event) => { setEphemeral(event.target.value); setSignature(""); }} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.stealth")}</span>
-                <Input value={stealth} onChange={(event) => setStealth(event.target.value)} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
+                <Input value={stealth} onChange={(event) => { setStealth(event.target.value); setSignature(""); }} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.proof")}</span>
@@ -440,8 +454,8 @@ export default function VeilVault(_props: VaultComponentProps) {
               </label>
             </div>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">
-              <TxButton idleLabel={t("buttons.claim")} state={buttonState("claim")} onClick={() => void handleClaim()} disabled={!context.userAddress || wrongNetwork} />
-              <TxButton idleLabel={t("buttons.sync")} state={buttonState("sync")} onClick={() => void handleSync()} disabled={!context.userAddress || wrongNetwork} />
+              <TxButton idleLabel={t("buttons.claim")} state={buttonState("claim")} onClick={() => void handleClaim()} disabled={!context.userAddress || wrongNetwork || !claimsOpen || activeAction !== null} />
+              <TxButton idleLabel={t("buttons.sync")} state={buttonState("sync")} onClick={() => void handleSync()} disabled={!context.userAddress || wrongNetwork || activeAction !== null} />
               {wrongNetwork ? (
                 <Button type="button" variant="secondary" onClick={() => void handleSwitchNetwork()}>
                   {t("buttons.switchNetwork")}

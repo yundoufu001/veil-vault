@@ -41,7 +41,7 @@ contract VeilLauncherFactory {
         hub = hub_;
         guardian = guardian_;
         pairedVaultFactory = pairedVaultFactory_;
-        beacon = new VeilBeacon(address(new VeilLauncher()), address(this));
+        beacon = new VeilBeacon(address(new VeilLauncher()), address(this), keccak256("VeilLauncher"));
     }
 
     function factorySpecVersion() external pure returns (string memory) { return "lf-v1"; }
@@ -58,7 +58,7 @@ contract VeilLauncherFactory {
         if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET) revert TargetOutOfRange(c.targetRaise);
         if (c.saleDays == 0 || c.saleDays > MAX_SALE_DAYS) revert DurationOutOfRange(c.saleDays);
         if (c.claimDays == 0 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays);
-        if (c.operator == address(0) || c.operator == creator || c.operator == guardian) revert InvalidData();
+        if (c.operator == address(0) || c.operator == creator || c.operator == guardian || creator == guardian) revert InvalidData();
         _precheck(c);
         bytes memory init = abi.encodeCall(VeilLauncher.initialize, (hub, creator, guardian, pairedVaultFactory, c));
         launcher = address(new VeilBeaconProxy{value: msg.value, salt: keccak256(abi.encode(creator, c.saltHex))}(address(beacon), init));
@@ -81,7 +81,10 @@ contract VeilLauncherFactory {
         if (!r.meetsCreateFloor) revert BelowCreationFloor(r.quoteUsdWad, r.createFloorUsdWad);
     }
 
-    function upgradeVaultImplementation(address newImplementation) external {
+    /// @notice Upgrades the LAUNCHER beacon (named distinctly from the vault
+    ///         factory's upgradeVaultImplementation: same-name functions on
+    ///         both factories invited feeding the wrong implementation).
+    function upgradeLauncherImplementation(address newImplementation) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
         beacon.upgradeTo(newImplementation);
     }
@@ -93,7 +96,7 @@ contract VeilLauncherFactory {
         f[0] = FieldDescriptor("name", "string", "Token name", 0);
         f[1] = FieldDescriptor("symbol", "string", "Token symbol", 0);
         f[2] = FieldDescriptor("meta", "metadata", "Logo and token details (metadata JSON CID)", 0);
-        f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); generate on the project creation page", 0);
+        f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); single-use per creator, generate a fresh one per launch", 0);
         f[4] = FieldDescriptor("targetRaise", "amount:BNB", "Raise target in quote units; half pools, half contributor buy", 18);
         f[5] = FieldDescriptor("saleDays", "select:uint16:1,7,14,30", "Contribution window (days)", 0);
         f[6] = FieldDescriptor("claimDays", "select:uint16:1,7,14,30,90", "Reward epoch claim window (days)", 0);
@@ -132,7 +135,7 @@ contract VeilVaultFactory {
         hub = hub_;
         guardian = guardian_;
         launcherFactory = launcherFactory_;
-        beacon = new VeilBeacon(address(new VeilVault()), address(this));
+        beacon = new VeilBeacon(address(new VeilVault()), address(this), keccak256("VeilVault"));
     }
 
     function factorySpecVersion() external pure returns (string memory) { return "pl-v1"; }

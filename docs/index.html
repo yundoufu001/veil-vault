@@ -27,19 +27,19 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="sub">Privacy-preserving rewards for a Flap Pool Launch tax token. Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-25 (v5): challenge period, claims open 2026-12-26 17:47 CST</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-25 (v6): challenge period, claims open 2026-12-26 18:17 CST</div></div>
 <div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
 <div class="card"><div class="k">Claims</div><div class="v" id="claims">0 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 0</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 244.713</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xFA939e3f7656d449270b16C03631020D50C5F1D6" target="_blank" rel="noopener"><code>0xFA939e3f7656d449270b16C03631020D50C5F1D6</code></a></div>
-<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0xa62FD87e4669643F37efBC2723B59868e5187777" target="_blank" rel="noopener"><code>0xa62FD87e4669643F37efBC2723B59868e5187777</code></a></div>
-<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0x7e944eb97C1De2C2C7A51da000163e7329F33E29" target="_blank" rel="noopener"><code>0x7e944eb97C1De2C2C7A51da000163e7329F33E29</code></a></div>
-<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0x8cbbe61731cf36398fdacbc92614e7f492511e5016a260c471e4968abd4be7f4" target="_blank" rel="noopener"><code>0x8cbbe61731cf36398fdacbc92614e7f492511e5016a260c471e4968abd4be7f4</code></a></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, v5 deployment): epochCount=1, totalClaimed=0 wei, unallocated=279739884176553356471 wei.</p>
+<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xBF6e2Ef377F5477C344218293f76e2A748a176A6" target="_blank" rel="noopener"><code>0xBF6e2Ef377F5477C344218293f76e2A748a176A6</code></a></div>
+<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x2f57b4f39D9040AB74173e3371f2d4bB42a27777" target="_blank" rel="noopener"><code>0x2f57b4f39D9040AB74173e3371f2d4bB42a27777</code></a></div>
+<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0xdC63b387b682e6C14f4497F7251697f91b3667bE" target="_blank" rel="noopener"><code>0xdC63b387b682e6C14f4497F7251697f91b3667bE</code></a></div>
+<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0xf95ee628b0807daf8cc07bd1e11d2d1518eb74a6d4405e3e0ab1c5623070a028" target="_blank" rel="noopener"><code>0xf95ee628b0807daf8cc07bd1e11d2d1518eb74a6d4405e3e0ab1c5623070a028</code></a></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, v6 deployment): epochCount=1, totalClaimed=0 wei, unallocated=244713480616567201921 wei.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
@@ -59,7 +59,7 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (vault:verify-package passed on the generated file; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xFA939e3f7656d449270b16C03631020D50C5F1D6';
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xBF6e2Ef377F5477C344218293f76e2A748a176A6';
 async function call(data){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
 try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']}),signal:c.signal});
 const j=await r.json();if(j.error||typeof j.result!=='string'||j.result.length<66)throw new Error('bad rpc result');return j.result}

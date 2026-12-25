@@ -8,21 +8,30 @@ pragma solidity ^0.8.26;
 ///         on the implementation itself. Official base-class inheritance is
 ///         merged on PC against the official src/flap files (see
 ///         LEARN-COMPLETE.md E1); this file does not import upstream code.
+interface IVeilKind { function veilKind() external pure returns (bytes32); }
+
 contract VeilBeacon {
     address public implementation;
     address public immutable owner; // the factory; guardian acts through it
+    bytes32 public immutable expectedKind;
 
     event Upgraded(address indexed implementation);
 
     error NotOwner();
     error ZeroAddress();
     error NotContract();
+    error KindMismatch();
 
-    constructor(address implementation_, address owner_) {
+    constructor(address implementation_, address owner_, bytes32 expectedKind_) {
         if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
         if (implementation_.code.length == 0) revert NotContract();
+        // Cross-kind upgrade (vault impl into launcher beacon or vice versa)
+        // reinterprets proxy storage and can open an initialize takeover
+        // window; the beacon pins the implementation kind forever.
+        if (IVeilKind(implementation_).veilKind() != expectedKind_) revert KindMismatch();
         implementation = implementation_;
         owner = owner_;
+        expectedKind = expectedKind_;
         emit Upgraded(implementation_);
     }
 
@@ -32,6 +41,7 @@ contract VeilBeacon {
         // Delegatecall to a codeless address succeeds silently: every proxy
         // call would no-op (claims "succeed" unpaid). Refuse it.
         if (newImplementation.code.length == 0) revert NotContract();
+        if (IVeilKind(newImplementation).veilKind() != expectedKind) revert KindMismatch();
         implementation = newImplementation;
         emit Upgraded(newImplementation);
     }

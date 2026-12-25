@@ -65,12 +65,14 @@ contract VeilForkTest {
         return address(uint160(uint256(keccak256(enc))));
     }
 
-    // Salt pre-mined off-chain (script/mine_salt.py): predicted token ends in 0x7777.
-    bytes32 constant SALT = 0xc9cb3fada69631b1aa518ebd55c2d85573622ea008adf72d00658f69482dbd8e;
+    // Salt is single-use on the live Portal: mine a fresh one
+    // (script/mine_salt.py, token ends in 0x7777) and pass VEIL_FORK_SALT_HEX.
+    // The v5 salt is consumed; hardcoding it made this test unreproducible.
 
     function test_fork_fullFlow() public {
         string memory rpc = vmf.envOr("BSC_TESTNET_RPC_URL", "");
-        if (bytes(rpc).length == 0) vmf.skip(true); // reported SKIPPED, not PASS
+        string memory saltHex = vmf.envOr("VEIL_FORK_SALT_HEX", "");
+        if (bytes(rpc).length == 0 || bytes(saltHex).length == 0) vmf.skip(true); // SKIPPED, not PASS
         vmf.createSelectFork(rpc);
         require(block.chainid == 97, "chain 97");
 
@@ -89,7 +91,7 @@ contract VeilForkTest {
         c.name = "VeilVault Demo";
         c.symbol = "VEIL";
         c.meta = "bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq";
-        c.saltHex = "0x775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c";
+        c.saltHex = saltHex;
         c.targetRaise = 1600 ether; // half pools: 800 MockUSD clears $750 floor; half contributor buy
         c.saleDays = 1;
         c.claimDays = 7;

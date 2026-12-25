@@ -17,5 +17,9 @@ export const vaultAbi = parseAbi([
   "function sync() returns (uint256 delta)",
   "function rotateOperator(address newOperator)",
   "function rotateGuardian(address newGuardian)",
+  "function pendingGuardian() view returns (address)",
+  "function acceptGuardian()",
+  "function ephemeralClaimed(address ephemeral) view returns (bool)",
+  "function stealthClaimed(address stealth) view returns (bool)",
   "function closeEpoch(uint256 epochId)",
 ]);

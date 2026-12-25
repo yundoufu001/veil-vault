@@ -5,3 +5,5 @@ contracts/cache/
 deploy-output.json
 *.key
 .env
+claim-output.json
+contracts/claim-output.json

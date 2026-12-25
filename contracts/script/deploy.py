@@ -29,10 +29,13 @@ PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000"
 GUARDIAN = "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000"
 MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
 V2_ROUTER = "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
-SALT = bytes.fromhex("775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c")  # v5, predicted token 0x...7777
+# Committed salt was consumed by an earlier (v5) deployment; v6 used a fresh mined salt (veil-v6- prefix); a rerun must mine a
+# fresh one (script/mine_salt.py) and pass it via VEIL_SALT.
+SALT = bytes.fromhex(os.environ.get(
+    "VEIL_SALT", "775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c"))
 TARGET = 1600 * 10**18  # half pools (800 MockUSD clears $750 floor), half contributor buy
 OPERATOR = os.environ.get("VEIL_OPERATOR", "")  # must differ from creator; set on PC
-META_CID = os.environ.get("VEIL_META_CID", "bafkrei-veil-demo")  # real CID via Flap upload on PC; placeholder labelled
+META_CID = os.environ.get("VEIL_META_CID", "")  # required: real uploaded CID
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = {}
@@ -67,12 +70,33 @@ def main():
         from web3.middleware import geth_poa_middleware
         w3.middleware_onion.inject(geth_poa_middleware, layer=0)
     assert w3.eth.chain_id == 97, "not chain 97"
+    if not META_CID or META_CID == "bafkrei-veil-demo":
+        sys.exit("BLOCKED: set VEIL_META_CID to a real uploaded metadata CID "
+                 "(the old default was a placeholder, not a CID)")
+    if not os.environ.get("VEIL_SALT"):
+        sys.exit("BLOCKED: set VEIL_SALT to a freshly mined salt "
+                 "(the committed salt was already consumed by an earlier deployment)")
     acct = Account.from_key(load_key())
     me = acct.address
     balance = w3.eth.get_balance(me)
     print(f"deployer={me} balance={balance / 1e18:.6f} tBNB")
-    if balance < 10**16:
-        sys.exit("BLOCKED: need >= 0.01 tBNB (gas + 0.005 salt-lock fee)")
+    # Preflight before the first paid tx: secrets dir must exist (key writes
+    # used to crash after paid txs), artifacts must exist, and the balance
+    # must cover the observed ~18M gas + salt fee at current gas price.
+    os.makedirs(os.path.join(BASE, "secrets"), mode=0o700, exist_ok=True)
+    for name in ("VeilVaultFactory", "VeilLauncherFactory", "VeilLauncher", "VeilVault"):
+        artifact(name)
+    need = 20_000_000 * max(w3.eth.gas_price, 100_000_000) + 5 * 10**15
+    if balance < need:
+        sys.exit(f"BLOCKED: need >= {need / 1e18:.4f} tBNB at current gas price "
+                 f"(~20M gas + 0.005 salt-lock fee), have {balance / 1e18:.4f}")
+
+    # Operator-key mismatch must fail before any paid tx, not after launch.
+    if OPERATOR:
+        op_path_early = os.path.join(BASE, "secrets", "operator-key.json")
+        if not os.path.exists(op_path_early) or \
+                Account.from_key(json.load(open(op_path_early))["key"]).address.lower() != OPERATOR.lower():
+            sys.exit("BLOCKED: VEIL_OPERATOR does not match secrets/operator-key.json")
 
     nonce = w3.eth.get_transaction_count(me)
 
@@ -88,6 +112,10 @@ def main():
         receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
         nonce += 1
         OUT[label] = {"tx": h.hex(), "gasUsed": receipt.gasUsed, "status": receipt.status}
+        # Checkpoint after every tx: a mid-run failure must not lose the
+        # addresses/txs already paid for (OUT used to be written only at end).
+        with open(os.path.join(BASE, "deploy-output.json"), "w") as f:
+            json.dump(OUT, f, indent=2)
         print(f"{label}: tx={h.hex()} gas={receipt.gasUsed} status={receipt.status}")
         if receipt.status != 1:
             sys.exit(f"FAILED: {label} reverted")
@@ -108,9 +136,21 @@ def main():
         return send(tx, label)
 
     # Circular factory pairing by CREATE prediction.
-    predicted_launcher_factory = Web3.to_checksum_address(
-        keccak(b"\xd6\x94" + bytes.fromhex(me[2:]) + bytes([nonce + 1]))[-20:]
-    )
+    def create_address(sender, n):
+        # RLP([sender, nonce]) for any nonce; the old single-byte encoding
+        # was wrong once nonce+1 >= 128 and crashed above 255.
+        addr = bytes.fromhex(sender[2:])
+        if n == 0:
+            nonce_enc = b"\x80"
+        elif n < 128:
+            nonce_enc = bytes([n])
+        else:
+            nb = n.to_bytes((n.bit_length() + 7) // 8, "big")
+            nonce_enc = bytes([0x80 + len(nb)]) + nb
+        payload = b"\x94" + addr + nonce_enc
+        return Web3.to_checksum_address(keccak(bytes([0xC0 + len(payload)]) + payload)[-20:])
+
+    predicted_launcher_factory = create_address(me, nonce + 1)
     vault_factory = deploy(
         "VeilVaultFactory", [PORTAL, GUARDIAN, predicted_launcher_factory], "deploy_vault_factory"
     )
@@ -154,6 +194,9 @@ def main():
     operator_addr = OPERATOR or operator_acct.address
     if operator_addr.lower() == me.lower():
         sys.exit("BLOCKED: operator must differ from creator")
+    if operator_addr.lower() != operator_acct.address.lower():
+        sys.exit("BLOCKED: VEIL_OPERATOR does not match secrets/operator-key.json; "
+                 "openEpoch is signed with that file and would fail after launch")
     config = (
         "VeilVault Demo", "VEIL", META_CID, "0x" + SALT.hex(),
         TARGET, 1, 7, MOCK_USD, operator_addr,
@@ -202,14 +245,20 @@ def main():
          "inputs": [], "outputs": [{"type": "address"}]},
     ]
     tax_token = w3.eth.contract(address=token, abi=token_abi)
-    call(usd, "approve", [V2_ROUTER, 2**256 - 1], "approve_router_usd", gas=200_000)
-    call(tax_token, "approve", [V2_ROUTER, 2**256 - 1], "approve_router_token", gas=200_000)
+    # Exact approvals, never unlimited: a compromised router must not drain
+    # the wallet later. Token allowance must be re-approved per sell: buys
+    # grow the balance past `bought`, so a single bought-sized approval is
+    # exhausted by the first sells and a later sell reverts (v6 deploy hit
+    # this at trade_sell_2).
+    call(usd, "approve", [V2_ROUTER, 800 * 10**18], "approve_router_usd", gas=200_000)
     deadline = int(time.time()) + 3600
     for i in range(4):
         call(router, "swapExactTokensForTokensSupportingFeeOnTransferTokens",
              [200 * 10**18, 0, [MOCK_USD, token], me, deadline], f"trade_buy_{i}", gas=1_000_000)
         bal = tax_token.functions.balanceOf(me).call()
         if bal > 0:
+            call(tax_token, "approve", [V2_ROUTER, bal // 2],
+                 f"approve_router_token_{i}", gas=200_000)
             call(router, "swapExactTokensForTokensSupportingFeeOnTransferTokens",
                  [bal // 2, 0, [token, MOCK_USD], me, deadline], f"trade_sell_{i}", gas=1_000_000)
 
@@ -235,7 +284,15 @@ def main():
     # Operator key must be available on PC to open; claim after 1-day challenge
     # is a separate step (script/claim_epoch.py), not faked here.
     ephemerals = [Account.create() for _ in range(16)]
-    with open(os.path.join(BASE, "secrets", "ephemeral-keys.json"), "w") as f:
+    eph_path = os.path.join(BASE, "secrets", "ephemeral-keys.json")
+    if os.path.exists(eph_path):
+        # Overwriting destroys the only keys for a previous epoch's
+        # unclaimed leaves. Archive, never clobber.
+        archive = eph_path + f".bak-{int(time.time())}"
+        os.replace(eph_path, archive)
+        print(f"archived previous ephemeral keys to {archive}")
+    fd = os.open(eph_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump([{"address": a.address, "key": a.key.hex()} for a in ephemerals], f)
     epoch_id = vault.functions.epochCount().call() + 1
     def leaf(addr):
@@ -249,7 +306,19 @@ def main():
         level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
     root = level[0]
     data_hash = keccak(json.dumps([x.hex() for x in leaves], separators=(",", ":")).encode())
-    denomination = next(d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17] if d * 64 <= revenue)
+    # Publishable leaf list (hashes only) so guardian/judges can recompute
+    # the root; note this demo dataHash is NOT tools/build_epoch.py output.
+    with open(os.path.join(BASE, "epoch-leaves.json"), "w") as f:
+        json.dump({"vault": vault_addr, "epoch_id": epoch_id,
+                   "leaves": ["0x" + x.hex() for x in leaves],
+                   "root": "0x" + root.hex(), "data_hash": "0x" + data_hash.hex(),
+                   "note": "demo leaves are deployer-generated; dataHash = keccak of "
+                           "the sorted leaf-hex JSON list, not build_epoch.py output"}, f, indent=2)
+    denomination = next((d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17]
+                         if d * 64 <= revenue), None)
+    if denomination is None:
+        sys.exit(f"BLOCKED: revenue {revenue / 1e18:.6f} MockUSD too small for a "
+                 "16-leaf epoch under the 25% cap; trade more or wait for tax")
     OUT.update({"epoch_id": epoch_id, "denomination_wei": str(denomination),
                 "epoch_root": "0x" + root.hex(), "epoch_data_hash": "0x" + data_hash.hex(),
                 "deployer": me, "chain_id": 97, "meta_cid": META_CID, "operator": operator_addr})
