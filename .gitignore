@@ -1,0 +1,7 @@
+secrets/
+contracts/secrets/
+contracts/out/
+contracts/cache/
+deploy-output.json
+*.key
+.env
