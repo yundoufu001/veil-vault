@@ -41,16 +41,16 @@ claim does not have to land in the wallet that earned it.
 
 | Item | Address / tx |
 |---|---|
-| VeilVaultFactory | `0xadbe0896e35b87f35a7226b390f896d662aceb76` |
-| VeilLauncherFactory | `0x6e3309e0bf0d10abca9889a526aeab737dd86a78` |
-| Launcher | `0x49691Cb846DE120C226507dc0834aaCA2a4F3Cf7` |
-| Tax token (VEIL) | `0xa6003Aa406C8901D1B233b7727f743910Bd17777` |
-| Pool | `0x645103dfa715b910d0af9D675F95e734D123d8df` |
-| VeilVault | `0x950255BD3650bdAf21163694124475A34481DE12` |
+| VeilVaultFactory | `0x845C660FabE57881568a8F7510e50F53Ed120DC7` |
+| VeilLauncherFactory | `0xC2598822eB6AfB5b484Dac867b4dBB68412e55FF` |
+| Launcher | `0x6f70a2f8CeFF787bBf613109E3CC58DDF6F83fCe` |
+| Tax token (VEIL) | `0x6439880521e0aa8C10137Ebe0F0263C627A17777` |
+| Pool | `0x7d8853b8EdAF23E398802e3026b329d1F783fDBc` |
+| VeilVault | `0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E` |
 | Launch tx | `0xb515b825cfbb1c4fe98e6cbf2344e95ebfcd5468740cc55683fd993820279852` |
-| Tax dispatch tx | `0xb4f45e085c26aabc6ed542b23c54302152d103adda27d7ba241c6036c34321da` (281.67 MockUSD into the vault) |
+| Tax dispatch tx | `0x6ecbeed326316f190762d722781742444c22d604e9ed269dd6d61565b33acc55` (244.21 MockUSD into the vault) |
 | Epoch 1 open tx | `0x132975d9767169ce202efd5426be37489bbbfa0d1b5637b443649d38e24c68b1` |
-| Stealth claim tx | `0x447de34ece8b201393124fbf6323327010fd18064b3dbb02e0c8ee0c78dcb358` (35.208 MockUSD, 1 of 4 leaves claimed) |
+| Stealth claim tx | `0x1661ebe43b8f6700ec31576b0a678b24c13bfbbe625ec1f20db4817fa86895b1` (30.526 MockUSD, 1 of 4 leaves claimed) |
 
 The demo quote asset is MockUSD
 (`0x190C989D5665a0e404B444b53CAE9AbCfb600157`, anyone can mint; Portal quote
@@ -87,7 +87,7 @@ forge test
 BSC_TESTNET_RPC_URL=<your testnet RPC> forge test --match-contract VeilFork
 ```
 
-15/15 passing at deployment time: double-claim and forged-proof reverts,
+17 tests + 1 fork SKIP (no RPC) passing at deployment time: double-claim and forged-proof reverts,
 recipient-redirect revert, epoch budget/close refunds, denomination
 conservation fuzz (257 runs), stranger-key fuzz (257 runs), ERC20-quote
 launch + claim, refunds, factory spec/schema checks, and the full fork flow

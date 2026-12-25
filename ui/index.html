@@ -25,25 +25,24 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="sub">Privacy-preserving rewards for a Flap Pool Launch tax token. Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s">Open · deadline 2026-12-30 08:22 CST</div></div>
-<div class="card"><div class="k">Uniform denomination</div><div class="v">35.208</div><div class="s">MockUSD per claim — same for everyone</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s">Open · deadline 2027-01-01 CST (7-day claim window)</div></div>
+<div class="card"><div class="k">Uniform denomination</div><div class="v">30.526</div><div class="s">MockUSD per claim — same for everyone</div></div>
 <div class="card"><div class="k">Claims</div><div class="v">1 / 4</div><div class="s">leafCount 4 · claimedCount 1</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">35.208</div><div class="s">MockUSD · unallocated 140.833</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">30.526</div><div class="s">MockUSD · unallocated 122.105</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><code>0x950255BD3650bdAf21163694124475A34481DE12</code></div>
-<div class="row"><span>Tax token</span><code>0xa6003Aa406C8901D1B233b7727f743910Bd17777</code></div>
-<div class="row"><span>Launcher</span><code>0x49691Cb846DE120C226507dc0834aaCA2a4F3Cf7</code></div>
-<div class="row"><span>Epoch 1 root</span><code>0x2959cee2c6885625a8750fd2c2ed8ad74fb41f2be6829d000e91d48e119a7982</code></div>
-<div class="row"><span>Stealth claim tx</span><code>0x447de34ece8b201393124fbf6323327010fd18064b3dbb02e0c8ee0c78dcb358</code></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-23 (cast, chain 97): epochCount=1, totalClaimed=35208331148553766202 wei, unallocated=140833324594215064809 wei.</p>
+<div class="row"><span>VeilVault</span><code>0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E</code></div>
+<div class="row"><span>Tax token</span><code>0x6439880521e0aa8C10137Ebe0F0263C627A17777</code></div>
+<div class="row"><span>Launcher</span><code>0x6f70a2f8CeFF787bBf613109E3CC58DDF6F83fCe</code></div>
+<div class="row"><span>Stealth claim tx</span><code>0x1661ebe43b8f6700ec31576b0a678b24c13bfbbe625ec1f20db4817fa86895b1</code></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-25 (chain 97, fixed v2 deployment): epochCount=1, totalClaimed=30526356425018485410 wei, unallocated=122105425700073941716 wei.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
 <li>Claimant signs the stealth recipient with the ephemeral key; anyone may relay.</li>
-<li>Nullifier blocks double-claims; the event carries no leaf identity.</li></ol>
+<li>Nullifier blocks double-claims; the event carries no leaf identity (claim calldata does carry the ephemeral address — see honest limits).</li></ol>
 </div>
 
 <div class="card"><h2>Claim (vaultUISchema: claim)</h2>
@@ -58,7 +57,7 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="foot">Self-written preview UI wired to the deployed VeilVault interface (claim / openEpoch / unallocated / totalClaimed per vaultUISchema). Official Flap vault-component-template package is in ui/veil-vault.zip (verify passed); Workbench preview link pending Flap team. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0x950255BD3650bdAf21163694124475A34481DE12';
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0x0649ee1C59c4C6C8eD582b6Ac3574330fab1EB3E';
 async function call(data){const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']})});const j=await r.json();return BigInt(j.result)}
 (async()=>{try{const e=await call('0x829965cc'),t=await call('0xd54ad2a1'),u=await call('0xdf1c455c');
 document.getElementById('epoch').textContent=e.toString();

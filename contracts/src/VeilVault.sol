@@ -45,6 +45,9 @@ contract VeilVault {
     uint256 public unallocated;
     /// @notice Total paid out to claimants, all epochs.
     uint256 public totalClaimed;
+    /// @notice Reserve shortfall after quote shrinkage beyond unallocated:
+    ///         accounted == unallocated + open reserves - reserveShortfall.
+    uint256 public reserveShortfall;
     uint256 public epochCount;
 
     struct Epoch {
@@ -91,7 +94,7 @@ contract VeilVault {
     }
 
     constructor(address taxToken_, address quoteToken_, address launcher_, address operator_, address guardian_, uint256 claimWindow_) {
-        if (taxToken_ == address(0) || launcher_ == address(0) || operator_ == address(0)) revert ZeroAddress();
+        if (taxToken_ == address(0) || launcher_ == address(0) || operator_ == address(0) || guardian_ == address(0)) revert ZeroAddress();
         if (claimWindow_ == 0) revert InvalidEpochParams();
         taxToken = taxToken_;
         quoteToken = quoteToken_;
@@ -110,13 +113,27 @@ contract VeilVault {
         return quoteToken == address(0) ? address(this).balance : IERC20(quoteToken).balanceOf(address(this));
     }
 
-    function sync() public returns (uint256 delta) {
+    function sync() public nonReentrant returns (uint256 delta) { return _sync(); }
+
+    function _sync() internal returns (uint256 delta) {
         uint256 bal = _quoteBalance();
         if (bal > accounted) {
             delta = bal - accounted;
             accounted = bal;
             unallocated += delta;
             emit RevenueSynced(delta, unallocated);
+        } else if (bal < accounted) {
+            // Deflationary/rebasing quote shrank under us: write the shortfall
+            // off unallocated first so openEpoch never reserves phantom funds.
+            uint256 shortfall = accounted - bal;
+            accounted = bal;
+            if (shortfall >= unallocated) {
+                reserveShortfall += shortfall - unallocated;
+                unallocated = 0;
+            } else {
+                unallocated -= shortfall;
+            }
+            emit RevenueSynced(0, unallocated);
         }
     }
 
@@ -129,7 +146,7 @@ contract VeilVault {
     {
         if (msg.sender != operator && msg.sender != guardian) revert NotOperator();
         if (root == bytes32(0) || denomination == 0 || leafCount == 0) revert InvalidEpochParams();
-        sync();
+        _sync();
         uint256 budget = denomination * leafCount;
         if (budget > unallocated) revert InsufficientUnallocated(budget, unallocated);
         unallocated -= budget;
@@ -153,6 +170,9 @@ contract VeilVault {
         if (block.timestamp <= e.deadline) revert EpochStillOpen(epochId);
         e.closed = true;
         uint256 returned = e.denomination * (e.leafCount - e.claimedCount);
+        uint256 absorbed = returned < reserveShortfall ? returned : reserveShortfall;
+        reserveShortfall -= absorbed;
+        returned -= absorbed;
         unallocated += returned;
         emit EpochClosed(epochId, returned);
     }
@@ -189,12 +209,14 @@ contract VeilVault {
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed || block.timestamp > e.deadline) revert EpochNotOpen(epochId);
         if (e.claimedCount >= e.leafCount) revert EpochExhausted(epochId);
+        _sync();
 
         bytes32 nullifier = nullifierOf(epochId, ephemeral);
         if (nullifierUsed[nullifier]) revert NullifierUsed();
         if (!_verifyProof(e.root, leafOf(ephemeral), proof)) revert InvalidProof();
         if (_recover(claimDigest(epochId, stealthRecipient), signature) != ephemeral) revert InvalidSignature();
 
+        if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
         nullifierUsed[nullifier] = true;
         e.claimedCount += 1;
         totalClaimed += e.denomination;
@@ -204,7 +226,9 @@ contract VeilVault {
         if (quoteToken == address(0)) {
             (ok,) = stealthRecipient.call{value: e.denomination}("");
         } else {
-            ok = IERC20(quoteToken).transfer(stealthRecipient, e.denomination);
+            (bool callOk, bytes memory ret) =
+                quoteToken.call(abi.encodeWithSelector(IERC20.transfer.selector, stealthRecipient, e.denomination));
+            ok = callOk && (ret.length == 0 || abi.decode(ret, (bool)));
         }
         if (!ok) revert TransferFailed();
         emit Claimed(epochId, stealthRecipient, e.denomination);

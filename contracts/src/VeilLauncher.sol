@@ -116,8 +116,12 @@ contract VeilLauncher {
         if (launched || block.timestamp >= saleDeadline) revert SaleClosed();
         if (amount == 0) revert ZeroContribution();
         if (raised + amount > targetRaise) revert TargetExceeded();
-        if (!IERC20(quoteToken).transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
-        _contribute(amount);
+        uint256 beforeBal = IERC20(quoteToken).balanceOf(address(this));
+        if (!_safeTransferFrom(quoteToken, msg.sender, address(this), amount)) revert TransferFailed();
+        uint256 received = IERC20(quoteToken).balanceOf(address(this)) - beforeBal;
+        // Credit only what actually arrived (fee-on-transfer safe); a shortfall
+        // simply leaves the raise below target instead of over-crediting.
+        _contribute(received);
     }
 
     function _contribute(uint256 amount) private {
@@ -143,7 +147,7 @@ contract VeilLauncher {
         if (quoteToken == address(0)) {
             (ok,) = msg.sender.call{value: amount}("");
         } else {
-            ok = IERC20(quoteToken).transfer(msg.sender, amount);
+            ok = _safeTransfer(quoteToken, msg.sender, amount);
         }
         if (!ok) revert TransferFailed();
         emit Refunded(msg.sender, amount);
@@ -188,7 +192,7 @@ contract VeilLauncher {
             launchValue = targetRaise;
         } else {
             // ERC20 quote: Portal pulls poolQuote via transferFrom.
-            if (!IERC20(quoteToken).approve(hub, targetRaise)) revert TransferFailed();
+            if (!_safeApprove(quoteToken, hub, targetRaise)) revert TransferFailed();
         }
         (address token_, address pool_) = IPortal(hub).launchTaxTokenV2{value: launchValue}(p, dist, noBuy);
         launching = false;
@@ -197,6 +201,21 @@ contract VeilLauncher {
         token = token_;
         pool = pool_;
         emit Launched(token_, pool_);
+    }
+
+    // Optional-return ERC20 helpers (USDT-style no-return tokens included).
+    function _safeCall(address tkn, bytes memory data) private returns (bool) {
+        (bool ok, bytes memory ret) = tkn.call(data);
+        return ok && (ret.length == 0 || abi.decode(ret, (bool)));
+    }
+    function _safeTransfer(address tkn, address to, uint256 amount) private returns (bool) {
+        return _safeCall(tkn, abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
+    }
+    function _safeTransferFrom(address tkn, address from, address to, uint256 amount) private returns (bool) {
+        return _safeCall(tkn, abi.encodeWithSelector(IERC20.transferFrom.selector, from, to, amount));
+    }
+    function _safeApprove(address tkn, address spender, uint256 amount) private returns (bool) {
+        return _safeCall(tkn, abi.encodeWithSelector(IERC20.approve.selector, spender, amount));
     }
 
     function _feeConfigs() private view returns (FeeConfig[] memory fees) {

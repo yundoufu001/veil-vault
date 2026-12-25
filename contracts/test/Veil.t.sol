@@ -90,18 +90,29 @@ contract MockERC20 {
         allowance[msg.sender][spender] = amount;
         return true;
     }
-    function transfer(address to, uint256 amount) external returns (bool) {
+    function transfer(address to, uint256 amount) external virtual returns (bool) {
         require(balanceOf[msg.sender] >= amount, "bal");
         balanceOf[msg.sender] -= amount;
         balanceOf[to] += amount;
         return true;
     }
-    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+    function transferFrom(address from, address to, uint256 amount) external virtual returns (bool) {
         require(balanceOf[from] >= amount, "bal");
         require(allowance[from][msg.sender] >= amount, "allow");
         allowance[from][msg.sender] -= amount;
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
+        return true;
+    }
+}
+
+contract FeeERC20 is MockERC20 {
+    function transferFrom(address from, address to, uint256 amount) external override returns (bool) {
+        require(balanceOf[from] >= amount, "bal");
+        require(allowance[from][msg.sender] >= amount, "allow");
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount * 90 / 100; // 10% burned in transit
         return true;
     }
 }
@@ -435,5 +446,63 @@ contract VeilTest {
         bytes memory sig = _sig(strangerPk, vault, epochId, stealth);
         vm.expectRevert(VeilVault.InvalidProof.selector);
         vault.claim(epochId, stranger, stealth, proof, sig);
+    }
+
+    // ---------- bug-hunt regressions (2026-12-25) ----------
+
+    function test_maxTargetEnforced() public {
+        vm.prank(creator);
+        vm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("toobig"), 10_001 ether))
+        );
+    }
+
+    function test_feeOnTransferCreditsReceivedOnly() public {
+        FeeERC20 fee = new FeeERC20();
+        fee.mint(alice, 10_000 ether);
+        VeilConfig memory c = _config(keccak256("fee"), 800 ether);
+        c.quoteToken = address(fee);
+        vm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(
+            payable(portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c)))
+        );
+        vm.prank(alice);
+        fee.approve(address(launcher), 800 ether);
+        vm.prank(alice);
+        launcher.contributeQuote(800 ether); // only 720 arrives
+        require(launcher.raised() == 720 ether, "credited received only");
+        require(launcher.contributions(alice) == 720 ether, "contribution = received");
+        require(!launcher.launched(), "not launched on phantom funds");
+    }
+
+    function test_syncWritesOffShortfall() public {
+        (, VeilVault vault) = _launchVault(keccak256("shortfall"), 1 ether);
+        vm.deal(address(this), 1 ether);
+        (bool ok,) = address(vault).call{value: 1 ether}("");
+        require(ok, "fund");
+        vault.sync();
+        require(vault.unallocated() == 1 ether, "synced");
+        vm.deal(address(vault), 0.4 ether); // balance shrinks (rebasing-style)
+        vault.sync();
+        require(vault.accounted() == 0.4 ether, "accounted written down");
+        require(vault.unallocated() == 0.4 ether, "unallocated written down");
+        vm.prank(creator);
+        vm.expectRevert();
+        vault.openEpoch(bytes32(uint256(7)), 0.2 ether, 4); // 0.8 > real 0.4
+    }
+
+    function test_reserveShortfallAbsorbedOnClose() public {
+        (VeilVault vault, uint256 epochId,,) = _fundedVaultWithEpoch(1 ether, 0.2 ether);
+        // reserves 0.8, unallocated 0.2; balance shrinks to 0.5
+        vm.deal(address(vault), 0.5 ether);
+        vault.sync();
+        require(vault.unallocated() == 0, "unallocated written off first");
+        require(vault.reserveShortfall() == 0.3 ether, "reserve shortfall tracked");
+        vm.warp(block.timestamp + 7 days + 1);
+        vault.closeEpoch(epochId);
+        require(vault.unallocated() == 0.5 ether, "only real balance returns, no phantom");
+        require(vault.reserveShortfall() == 0, "shortfall absorbed");
+        require(vault.accounted() == address(vault).balance, "conservation");
     }
 }

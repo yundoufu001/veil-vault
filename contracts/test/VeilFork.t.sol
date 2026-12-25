@@ -16,6 +16,7 @@ interface VmFork {
     function addr(uint256) external returns (address);
     function createSelectFork(string calldata) external returns (uint256);
     function envOr(string calldata, string calldata) external returns (string memory);
+    function skip(bool) external;
 }
 
 VmFork constant vmf = VmFork(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
@@ -69,7 +70,7 @@ contract VeilForkTest {
 
     function test_fork_fullFlow() public {
         string memory rpc = vmf.envOr("BSC_TESTNET_RPC_URL", "");
-        if (bytes(rpc).length == 0) return; // skipped without RPC
+        if (bytes(rpc).length == 0) vmf.skip(true); // reported SKIPPED, not PASS
         vmf.createSelectFork(rpc);
         require(block.chainid == 97, "chain 97");
 

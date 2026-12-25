@@ -59,7 +59,7 @@ contract VeilLauncherFactory {
         if (msg.sender != hub) revert NotHub(msg.sender);
         VeilConfig memory c = abi.decode(data, (VeilConfig));
         if (keccak256(abi.encode(c)) != keccak256(data)) revert InvalidData();
-        if (c.targetRaise == 0 || (c.quoteToken == address(0) && c.targetRaise < MIN_TARGET)) revert TargetOutOfRange(c.targetRaise);
+        if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET || (c.quoteToken == address(0) && c.targetRaise < MIN_TARGET)) revert TargetOutOfRange(c.targetRaise);
         if (c.saleDuration == 0 || c.saleDuration > MAX_SALE_DURATION) revert DurationOutOfRange(c.saleDuration);
         if (c.claimWindow == 0 || c.claimWindow > MAX_CLAIM_WINDOW) revert DurationOutOfRange(c.claimWindow);
 
@@ -183,7 +183,7 @@ contract VeilVaultFactory {
 
     function vaultDataSchema() external pure returns (VaultDataSchema memory schema) {
         schema.description =
-            "VeilVault: native-BNB tax revenue funds uniform-denomination privacy reward epochs. Set by the paired VeilLauncher, not by hand.";
+            "VeilVault: quote-token tax revenue funds uniform-denomination privacy reward epochs. Set by the paired VeilLauncher, not by hand.";
         FieldDescriptor[] memory f = new FieldDescriptor[](4);
         f[0] = FieldDescriptor("launcher", "address", "The VeilLauncher that is launching", 0);
         f[1] = FieldDescriptor("operator", "address", "Epoch operator (publishes Merkle roots)", 0);
