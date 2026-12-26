@@ -22,7 +22,7 @@ from eth_account import Account
 from eth_hash.auto import keccak
 from web3 import Web3
 
-RPC = "https://data-seed-prebsc-1-s1.binance.org:8545"
+RPC = os.environ.get("VEIL_RPC", "https://data-seed-prebsc-1-s1.binance.org:8545")
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
