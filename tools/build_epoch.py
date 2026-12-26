@@ -25,6 +25,7 @@ ephemeral == holder (claim calldata would name the holder) = hard error.
 Requires eth_hash (PC) or pysha3; falls back to a clear error, never SHA3.
 """
 import json
+import os
 import sys
 
 
@@ -93,8 +94,10 @@ def build(inp: dict) -> dict:
             raise ValueError("zero holder address in snapshot")
         if a in holders:
             raise ValueError(f"duplicate snapshot row for holder {a}")
-        if int(h["twab"]) < 0:
-            raise ValueError(f"negative twab for holder {a}")
+        if isinstance(h["twab"], bool) or int(h["twab"]) < 0:
+            raise ValueError(f"bad twab for holder {a}")
+        if h.get("funder"):
+            addr_bytes(h["funder"])  # BUG-HUNT-7: unvalidated funder strings
         holders[a] = h
     # Shared-funder fresh cluster exclusion (published standard v1):
     # >=3 fresh addresses sharing one funder are all excluded.
@@ -151,9 +154,14 @@ def build(inp: dict) -> dict:
     qualified_no_ephemeral = sum(
         1 for a, h in holders.items()
         if int(h["twab"]) >= threshold and a not in clustered and a not in submitted)
+    # BUG-HUNT-7: canonicalise every field (funder case, twab int-vs-string,
+    # fresh default) or the same snapshot hashes differently per encoder.
+    def canon_holder(h):
+        return {"address": h["address"].lower(), "twab": str(int(h["twab"])),
+                "funder": (h.get("funder") or ZERO).lower(),
+                "fresh": bool(h.get("fresh", False))}
     input_canonical = json.dumps(
-        {"holders": sorted(
-            ({**h, "address": h["address"].lower()} for h in inp["holders"]),
+        {"holders": sorted((canon_holder(h) for h in inp["holders"]),
             key=lambda h: h["address"]),
          "ephemerals": sorted(
             ({**e, "holder": e["holder"].lower(), "ephemeral": e["ephemeral"].lower()}
@@ -206,5 +214,7 @@ if __name__ == "__main__":
                     "ephemeral": e["ephemeral"].lower(),
                     "proof": proof_for(leaves_sorted, lh),
                 }
-        with open(sys.argv[2], "w") as f:
+        # Holder->ephemeral mapping is the privacy-critical secret: 0600.
+        fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(packages, f, indent=2)

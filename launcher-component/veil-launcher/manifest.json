@@ -4,18 +4,44 @@
   "artifactId": "veil-launcher",
   "name": "VeilVault Launcher",
   "chainId": 97,
-  "factoryAddress": "0x32eFDC26cc6170132f8E5DF956844D868A8fAde8",
+  "factoryAddress": "0xCA1A0BA87Ce5D45D0f02CcC98aE6467dF384842B",
   "configContract": "launcher-detail/v1",
-  "surfaces": ["launcher-ui"],
+  "surfaces": [
+    "launcher-ui"
+  ],
   "entry": "Component.tsx",
   "reads": {
-    "raised": { "functionName": "raised", "returns": "uint256" },
-    "targetRaise": { "functionName": "targetRaise", "returns": "uint256" },
-    "saleDeadline": { "functionName": "saleDeadline", "returns": "uint256" },
-    "launched": { "functionName": "launched", "returns": "bool" },
-    "cancelled": { "functionName": "cancelled", "returns": "bool" },
-    "token": { "functionName": "token", "returns": "address" },
-    "pool": { "functionName": "pool", "returns": "address" },
-    "boughtTokens": { "functionName": "boughtTokens", "returns": "uint256" }
+    "raised": {
+      "functionName": "raised",
+      "returns": "uint256"
+    },
+    "targetRaise": {
+      "functionName": "targetRaise",
+      "returns": "uint256"
+    },
+    "saleDeadline": {
+      "functionName": "saleDeadline",
+      "returns": "uint256"
+    },
+    "launched": {
+      "functionName": "launched",
+      "returns": "bool"
+    },
+    "cancelled": {
+      "functionName": "cancelled",
+      "returns": "bool"
+    },
+    "token": {
+      "functionName": "token",
+      "returns": "address"
+    },
+    "pool": {
+      "functionName": "pool",
+      "returns": "address"
+    },
+    "boughtTokens": {
+      "functionName": "boughtTokens",
+      "returns": "uint256"
+    }
   }
 }

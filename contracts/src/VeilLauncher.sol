@@ -64,7 +64,8 @@ contract VeilLauncher {
     bool public cancelled;
     address public token;
     address public pool;
-    uint256[50] private __gap; // append-only storage discipline
+    uint256 private _reentrancyStatus; // 0/1 mutex (BUG-C1)
+    uint256[49] private __gap; // append-only storage discipline
 
     event Contributed(address indexed account, uint256 amount, uint256 raisedAfter);
     event Launched(address indexed token, address indexed pool, uint256 boughtTokens);
@@ -84,6 +85,17 @@ contract VeilLauncher {
     error NotCreatorOrGuardian();
     error NotLaunched();
     error AlreadyClaimed();
+    error ReentrantCall();
+
+    /// @dev Shared-state mutex: hook-bearing quote/tax tokens and Portal
+    ///      callbacks must not re-enter any state-changing entry point while
+    ///      a balance-delta measurement or payout is in flight (BUG-C1).
+    modifier nonReentrant() {
+        if (_reentrancyStatus != 0) revert ReentrantCall();
+        _reentrancyStatus = 1;
+        _;
+        _reentrancyStatus = 0;
+    }
 
     constructor() {
         initialized = true; // disable initializers on implementation
@@ -100,6 +112,9 @@ contract VeilLauncher {
             c.operator == address(0) || c.operator == creator_ || c.operator == guardian_
                 || creator_ == guardian_ || c.operator == hub_ || c.operator == vaultFactory_
                 || c.operator == address(this)
+                // BUG-HUNT-7: operator == quoteToken only failed in
+                // VeilVault.initialize at launch time, after the raise.
+                || (c.quoteToken != address(0) && c.operator == c.quoteToken)
         ) revert InvalidConfig();
         if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
@@ -145,12 +160,12 @@ contract VeilLauncher {
     function poolQuoteAmount() public view returns (uint256) { return targetRaise / 2; }
     function creatorBuyAmount() public view returns (uint256) { return targetRaise - targetRaise / 2; }
 
-    function contribute() external payable {
+    function contribute() external payable nonReentrant {
         if (quoteToken != address(0)) revert InvalidConfig();
         _contribute(msg.value);
     }
 
-    function contributeQuote(uint256 amount) external {
+    function contributeQuote(uint256 amount) external nonReentrant {
         if (quoteToken == address(0)) revert InvalidConfig();
         if (launching) revert LaunchInProgress();
         if (launched || cancelled || block.timestamp >= saleDeadline) revert SaleClosed();
@@ -174,14 +189,14 @@ contract VeilLauncher {
     }
 
     /// @notice Independent launch retry once the target is met.
-    function launch() external {
+    function launch() external nonReentrant {
         if (launching) revert LaunchInProgress();
         if (launched || cancelled || raised != targetRaise) revert SaleClosed();
         _launch();
     }
 
     /// @notice Creator/guardian early cancellation before launch; full refunds.
-    function cancel() external {
+    function cancel() external nonReentrant {
         if (msg.sender != creator && msg.sender != guardian) revert NotCreatorOrGuardian();
         if (launching) revert LaunchInProgress();
         if (launched || cancelled) revert SaleClosed();
@@ -190,13 +205,15 @@ contract VeilLauncher {
         emit Cancelled(msg.sender);
     }
 
-    function refund() external { refundTo(msg.sender); }
+    function refund() external nonReentrant { _refundTo(msg.sender); }
 
     /// @notice Refund to a chosen recipient: a contributor that is a contract
     ///         wallet rejecting plain native transfers (or an exchange deposit
     ///         address) would otherwise lock its refund forever. Only the
     ///         contributor chooses the recipient, so this adds no theft path.
-    function refundTo(address recipient) public {
+    function refundTo(address recipient) external nonReentrant { _refundTo(recipient); }
+
+    function _refundTo(address recipient) private {
         if (recipient == address(0)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (launched || (!cancelled && block.timestamp < saleDeadline)) revert RefundUnavailable();
@@ -214,17 +231,21 @@ contract VeilLauncher {
         emit Refunded(msg.sender, amount);
     }
 
-    /// @notice Pro-rata share of the same-transaction creator-buy allocation.
+    /// @notice Claimable pro-rata share of the creator-buy allocation.
+    ///         Returns 0 after the account has claimed (BUG-C2: a stale
+    ///         full-allocation view invited double-counting by readers/UIs).
     function contributorAllocation(address account) public view returns (uint256) {
-        if (!launched || targetRaise == 0) return 0;
+        if (!launched || targetRaise == 0 || contributorClaimed[account]) return 0;
         return boughtTokens * contributions[account] / targetRaise;
     }
 
-    function claimContributor() external { claimContributorTo(msg.sender); }
+    function claimContributor() external nonReentrant { _claimContributorTo(msg.sender); }
 
     /// @notice Same contract-wallet rationale as refundTo (e.g. tax-token
     ///         transfer restrictions on the contributor address itself).
-    function claimContributorTo(address recipient) public {
+    function claimContributorTo(address recipient) external nonReentrant { _claimContributorTo(recipient); }
+
+    function _claimContributorTo(address recipient) private {
         if (recipient == address(0)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (!launched) revert NotLaunched();
@@ -287,6 +308,9 @@ contract VeilLauncher {
     }
 
     function _safeCall(address tkn, bytes memory data) private returns (bool) {
+        // BUG-C3: a codeless address returns empty success; never treat that
+        // as a token transfer.
+        if (tkn.code.length == 0) return false;
         (bool ok, bytes memory ret) = tkn.call(data);
         return ok && (ret.length == 0 || abi.decode(ret, (bool)));
     }

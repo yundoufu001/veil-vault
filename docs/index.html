@@ -35,11 +35,11 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xBF6e2Ef377F5477C344218293f76e2A748a176A6" target="_blank" rel="noopener"><code>0xBF6e2Ef377F5477C344218293f76e2A748a176A6</code></a></div>
-<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x2f57b4f39D9040AB74173e3371f2d4bB42a27777" target="_blank" rel="noopener"><code>0x2f57b4f39D9040AB74173e3371f2d4bB42a27777</code></a></div>
-<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0xdC63b387b682e6C14f4497F7251697f91b3667bE" target="_blank" rel="noopener"><code>0xdC63b387b682e6C14f4497F7251697f91b3667bE</code></a></div>
-<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0xf95ee628b0807daf8cc07bd1e11d2d1518eb74a6d4405e3e0ab1c5623070a028" target="_blank" rel="noopener"><code>0xf95ee628b0807daf8cc07bd1e11d2d1518eb74a6d4405e3e0ab1c5623070a028</code></a></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-26 (chain 97, v6 deployment): epochCount=1, claimedCount=1/16, totalClaimed=2000000000000000000 wei, unallocated=244713480616567201921 wei; stealth claim tx 0xad4b476abd358b348236ff01592189326d2629c5bd3c892827fc5b0e9878035c (status 1).</p>
+<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0x2C7337fF55Bbe10f7DE73d3DCE1529C0CD925aab" target="_blank" rel="noopener"><code>0x2C7337fF55Bbe10f7DE73d3DCE1529C0CD925aab</code></a></div>
+<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x075b7Bf4E945FF7DFc0C9930c6CA48F32dF47777" target="_blank" rel="noopener"><code>0x075b7Bf4E945FF7DFc0C9930c6CA48F32dF47777</code></a></div>
+<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0x9c36f382C218852Cd6D84fCE3130c5115991cAa3" target="_blank" rel="noopener"><code>0x9c36f382C218852Cd6D84fCE3130c5115991cAa3</code></a></div>
+<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0xa959edd07c522867613a16b3bb287e5e03f5f7ee165ebf3d6a7ab86d34bb8340" target="_blank" rel="noopener"><code>0xa959edd07c522867613a16b3bb287e5e03f5f7ee165ebf3d6a7ab86d34bb8340</code></a></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-26 (chain 97, v7 deployment): epochCount=1, claimedCount=0/16, denomination=2.0 MockUSD, unallocated=244713480616567201921 wei; 1-day challenge period ends 2026-12-27 19:04:35 CST, stealth claim not yet done.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
@@ -59,15 +59,18 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (vault:verify-package passed on the generated file; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xBF6e2Ef377F5477C344218293f76e2A748a176A6';
-async function call(data){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
-try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_call',params:[{to:VAULT,data},'latest']}),signal:c.signal});
-const j=await r.json();if(j.error||typeof j.result!=='string'||j.result.length<66)throw new Error('bad rpc result');return j.result}
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0x2C7337fF55Bbe10f7DE73d3DCE1529C0CD925aab';
+async function rpc(method,params){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
+try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:c.signal});
+const j=await r.json();if(j.error||typeof j.result!=='string')throw new Error('bad rpc result');return j.result}
 finally{clearTimeout(timer)}}
+async function call(data){const res=await rpc('eth_call',[{to:VAULT,data},'latest']);
+if(res.length<66)throw new Error('bad rpc result');return res}
 const word=(hex,i)=>BigInt('0x'+hex.slice(2+i*64,2+(i+1)*64));
 function fmt(wei,dp){const scale=10n**BigInt(18-dp);const rounded=(wei+scale/2n)/scale;const s=rounded.toString().padStart(dp+1,'0');return dp?s.slice(0,-dp)+'.'+s.slice(-dp):s}
 const fmtDate=ts=>new Date(Number(ts)*1000).toISOString().replace('T',' ').slice(0,16)+' UTC';
 (async()=>{try{
+if(await rpc('eth_chainId',[])!=='0x61')throw new Error('wrong chain');
 const e=word(await call('0x829965cc'),0),t=word(await call('0xd54ad2a1'),0),u=word(await call('0xdf1c455c'),0);
 document.getElementById('epoch').textContent=e.toString();
 document.getElementById('claimed').textContent=fmt(t,3);

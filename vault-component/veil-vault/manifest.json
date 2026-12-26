@@ -1,13 +1,13 @@
 {
-  "artifactId": "vaultui_veil-vault_01MAPBJZVGVX9H5FW6394MH1Q8",
+  "artifactId": "vaultui_veil-vault_01MAS0EWFGSNKEDRVR4F6B4FNF",
   "name": "VeilVault",
   "match": {
     "bindings": [
       {
         "chainId": 97,
-        "factoryAddress": "0x32eFDC26cc6170132f8E5DF956844D868A8fAde8",
+        "factoryAddress": "0x8C27270CC6CFa30a569451528e8F8Cee2a90FDD6",
         "tokenAddresses": [
-          "0x2f57b4f39D9040AB74173e3371f2d4bB42a27777"
+          "0x075b7Bf4E945FF7DFc0C9930c6CA48F32dF47777"
         ]
       }
     ]

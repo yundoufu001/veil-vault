@@ -320,6 +320,8 @@ contract VeilVault {
         if (quoteToken == address(0)) {
             (ok,) = stealthRecipient.call{value: e.denomination}("");
         } else {
+            // BUG-C3: empty return from a codeless address is not payment.
+            if (quoteToken.code.length == 0) revert TransferFailed();
             (bool callOk, bytes memory ret) =
                 quoteToken.call(abi.encodeWithSelector(IERC20.transfer.selector, stealthRecipient, e.denomination));
             ok = callOk && (ret.length == 0 || abi.decode(ret, (bool)));
@@ -362,6 +364,9 @@ contract VeilVault {
             newOperator == address(0) || newOperator == guardian || newOperator == launcher
                 || newOperator == operator || newOperator == address(this)
                 || newOperator == taxToken || newOperator == quoteToken
+                // BUG-HUNT-7: rotating operator onto the pending guardian would
+                // let acceptGuardian() collapse operator==guardian afterwards.
+                || (pendingGuardian != address(0) && newOperator == pendingGuardian)
         ) {
             revert InvalidEpochParams();
         }
@@ -394,6 +399,13 @@ contract VeilVault {
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian();
+        // Recheck at accept time: roles may have rotated since the proposal
+        // (BUG-HUNT-7 operator==guardian collapse via pending guardian).
+        if (
+            pendingGuardian == operator || pendingGuardian == launcher
+                || pendingGuardian == address(this) || pendingGuardian == taxToken
+                || pendingGuardian == quoteToken
+        ) revert InvalidEpochParams();
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
         pendingGuardian = address(0);
@@ -424,7 +436,15 @@ contract VeilVault {
         );
     }
 
-    function vaultUISchema() external pure returns (VaultUISchema memory schema) {
+    function vaultUISchema() external view returns (VaultUISchema memory schema) {
+        // BUG-C4: denomination display scaling follows the actual quote
+        // token (native quote = 18); a nonstandard quote without decimals()
+        // falls back to raw units (0) instead of a wrong 18.
+        uint8 quoteDecimals = 18;
+        if (quoteToken != address(0)) {
+            try IERC20(quoteToken).decimals() returns (uint8 d) { quoteDecimals = d; }
+            catch { quoteDecimals = 0; }
+        }
         schema.vaultType = "VeilVault";
         schema.description =
             "Privacy reward epochs: claim a uniform standard denomination to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.";
@@ -442,7 +462,7 @@ contract VeilVault {
         m = _simple("openEpoch", "Operator: publish eligibility root + leaf-list dataHash, fix standard denomination.", true, 4);
         m.inputs[0] = FieldDescriptor("root", "bytes32", "Merkle root", 0);
         m.inputs[1] = FieldDescriptor("dataHash", "bytes32", "Published leaf list hash", 0);
-        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k", 18);
+        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units; fee-on-transfer quote fees are borne by the recipient", quoteDecimals);
         m.inputs[3] = FieldDescriptor("leafCount", "uint256", "Eligible leaves (>=16)", 0);
         schema.methods[1] = m;
         m = _simple("vetoEpoch", "Guardian: veto during 1-day challenge period.", true, 1);

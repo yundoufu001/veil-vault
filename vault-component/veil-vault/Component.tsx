@@ -59,6 +59,7 @@ export default function VeilVault(_props: VaultComponentProps) {
   const [signature, setSignature] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const resetTimerRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0); // BUG-HUNT-7: drop out-of-order read responses
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -105,6 +106,7 @@ export default function VeilVault(_props: VaultComponentProps) {
   const claimsOpen = Boolean(epoch) && !epoch?.closed && BigInt(nowSeconds) >= (epoch?.claimStart ?? 0n) && BigInt(nowSeconds) <= (epoch?.deadline ?? 0n);
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const [quoteToken, operator, guardian, epochCount, unallocated, totalClaimed] = await Promise.all([
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "quoteToken" }),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "operator" }),
@@ -130,6 +132,7 @@ export default function VeilVault(_props: VaultComponentProps) {
             args: [epochCount],
           })
         : undefined;
+    if (seq !== loadSeqRef.current) return;
     setSnapshot({
       quoteToken,
       quoteSymbol,

@@ -21,10 +21,13 @@ interface AtkVm {
     function expectRevert() external;
     function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
     function addr(uint256) external returns (address);
+    function etch(address, bytes calldata) external;
 }
 AtkVm constant avm = AtkVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
 contract AtkERC20 {
+    uint8 public decimals = 18;
+    function setDecimals(uint8 d) external { decimals = d; }
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
     function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
@@ -189,6 +192,33 @@ contract AtkContributor {
     function claim() external { launcher.claimContributor(); }
     function reenterClaim() external {
         try launcher.claimContributor() { reentrySucceeded = true; } catch {}
+    }
+}
+
+/// @dev Hook-bearing quote (ERC777-style): transferFrom callbacks the
+///      contributor, who re-enters contributeQuote mid-measurement (BUG-C1).
+contract AtkHookQuote is AtkERC20 {
+    address public callback;
+    bool public armed;
+    function arm(address cb) external { callback = cb; armed = true; }
+    function transferFrom(address from, address to, uint256 amount) external override returns (bool) {
+        require(balanceOf[from] >= amount, "bal");
+        require(allowance[from][msg.sender] >= amount, "allow");
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount; balanceOf[to] += amount;
+        if (armed) { armed = false; AtkQuoteAttacker(callback).reenter(); }
+        return true;
+    }
+}
+contract AtkQuoteAttacker {
+    VeilLauncher public launcher;
+    bool public reentrySucceeded;
+    function join(VeilLauncher l, AtkERC20 q, uint256 amount) external {
+        launcher = l; q.approve(address(l), type(uint256).max);
+        l.contributeQuote(amount);
+    }
+    function reenter() external {
+        try launcher.contributeQuote(400 ether) { reentrySucceeded = true; } catch {}
     }
 }
 
@@ -913,5 +943,110 @@ contract VeilAttackTest {
         avm.prank(alice);
         launcher.refund();
         require(alice.balance - before == 1 ether, "refund path intact");
+    }
+
+    // ---- G1 (BUG-HUNT-7): pending guardian must not become operator ----
+    // rotateGuardian proposes X, then rotateOperator(X) + acceptGuardian()
+    // would collapse operator==guardian, defeating veto separation.
+    function test_atk7_pendingGuardianCannotBecomeOperator() public {
+        (VeilVault vault,,,,) = _fundedEpoch(keccak256("g1"), 20 ether, 0.2 ether);
+        address pending = address(0xC0DE08);
+        avm.prank(guardian);
+        vault.rotateGuardian(pending);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateOperator(pending);
+        // Normal path still works: accept, then rotate operator elsewhere.
+        avm.prank(pending);
+        vault.acceptGuardian();
+        require(vault.guardian() == pending && vault.operator() == operator, "separation kept");
+    }
+
+    // ---- G2 (BUG-HUNT-7): operator == quoteToken/factory fails at creation ----
+    // Previously this only reverted in VeilVault.initialize during launch,
+    // after contributors had funded the raise.
+    function test_atk7_operatorQuoteOrFactoryRejectedAtCreation() public {
+        AtkERC20 quote = new AtkERC20();
+        VeilConfig memory c = _config(keccak256("g2a"), 1600 ether);
+        c.quoteToken = address(quote);
+        c.operator = address(quote);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        c = _config(keccak256("g2b"), 3 ether);
+        c.operator = address(launcherFactory);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+
+    // ---- BUG-C1: hook quote re-entering contributeQuote must not double-count ----
+    function test_atk8_hookQuoteContributeReentryBlocked() public {
+        AtkHookQuote quote = new AtkHookQuote();
+        VeilConfig memory c = _config(keccak256("c1"), 1600 ether);
+        c.quoteToken = address(quote);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        AtkQuoteAttacker attacker = new AtkQuoteAttacker();
+        quote.mint(address(attacker), 2000 ether);
+        quote.arm(address(attacker));
+        attacker.join(launcher, quote, 800 ether);
+        require(!attacker.reentrySucceeded(), "reentrant contributeQuote must revert");
+        require(launcher.raised() == 800 ether, "raised equals real received");
+        require(launcher.contributions(address(attacker)) == 800 ether, "single credit");
+        require(quote.balanceOf(address(launcher)) == 800 ether, "balance backs raised");
+    }
+
+    // ---- BUG-C2: allocation view is claimable-only (0 after claim) ----
+    function test_atk8_allocationZeroAfterClaim() public {
+        (VeilLauncher launcher,) = _launch(keccak256("c2"), 3 ether);
+        uint256 alloc = launcher.contributorAllocation(alice);
+        require(alloc > 0, "allocation before claim");
+        avm.prank(alice);
+        launcher.claimContributor();
+        require(launcher.contributorAllocation(alice) == 0, "no stale allocation after claim");
+    }
+
+    // ---- BUG-C3: codeless token empty-return is not a successful transfer ----
+    function test_atk8_codelessTokenRefundReverts() public {
+        AtkERC20 quote = new AtkERC20();
+        VeilConfig memory c = _config(keccak256("c3"), 1600 ether);
+        c.quoteToken = address(quote);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        quote.mint(alice, 2000 ether);
+        avm.prank(alice);
+        quote.approve(address(launcher), 800 ether);
+        avm.prank(alice);
+        launcher.contributeQuote(800 ether);
+        avm.prank(creator);
+        launcher.cancel();
+        avm.etch(address(quote), "");
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.refund();
+        require(launcher.contributions(alice) == 800 ether, "contribution not consumed by phantom refund");
+    }
+
+    // ---- BUG-C4: schema decimals follow quote (6), launcher schema raw (0) ----
+    function test_atk8_schemaDecimalsFollowQuote() public {
+        AtkERC20 quote = new AtkERC20();
+        quote.setDecimals(6);
+        VeilConfig memory c = _config(keccak256("c4"), 1600 ether);
+        c.quoteToken = address(quote);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        quote.mint(alice, 100000 ether);
+        avm.prank(alice);
+        quote.approve(address(launcher), 1600 ether);
+        avm.prank(alice);
+        launcher.contributeQuote(1600 ether);
+        require(launcher.launched(), "launched");
+        VeilVault vault = VeilVault(payable(portal.lastVault()));
+        require(vault.vaultUISchema().methods[1].inputs[2].decimals == 6, "denomination decimals = quote decimals");
+        require(launcherFactory.launcherDataSchema().fields[4].decimals == 0, "targetRaise raw units, no false 18");
     }
 }

@@ -24,7 +24,7 @@ from eth_keys import keys as eth_keys
 from eth_hash.auto import keccak
 from web3 import Web3
 
-RPC = "https://data-seed-prebsc-1-s1.binance.org:8545"
+RPC = os.environ.get("VEIL_RPC", "https://data-seed-prebsc-1-s1.binance.org:8545")
 PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000"
 GUARDIAN = "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000"
 MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
