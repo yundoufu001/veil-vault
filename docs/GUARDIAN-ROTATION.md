@@ -11,7 +11,7 @@ there. Read the whole page before sending any rotation transaction.
 | # | Registry | What its guardian can do | Where new instances get their guardian |
 |---|---|---|---|
 | 1 | `VeilVaultFactory.guardian` | `upgradeVaultImplementation` (upgrade every vault proxy via the vault beacon), propose/accept/cancel its own rotation | Each new `VeilVault` is initialised with the factory's guardian **at creation time** |
-| 2 | `VeilLauncherFactory.guardian` | `upgradeLauncherImplementation` (upgrade every launcher proxy via the launcher beacon), propose/accept/cancel its own rotation | Each new `VeilLauncher` is initialised with the factory's guardian **at creation time** |
+| 2 | `VeilLauncherFactory.guardian` | `upgradeVaultImplementation` (official interface name; `upgradeLauncherImplementation` is kept as an alias) — upgrade every launcher proxy via the launcher beacon, propose/accept/cancel its own rotation | Each new `VeilLauncher` is initialised with the factory's guardian **at creation time** |
 | 3 | Each existing `VeilLauncher.guardian` | `cancel()` a pre-launch raise (full refunds), propose/accept/cancel its own rotation | Snapshot at launcher creation; does not follow later factory rotations |
 | 4 | Each existing `VeilVault.guardian` | `vetoEpoch`, `emergencyCloseEpoch`, `rotateOperator`, propose/accept/cancel its own rotation | Snapshot at vault creation; does not follow later factory rotations |
 
@@ -142,8 +142,8 @@ For each contract, in order:
   a guardian transaction can replace an implementation immediately.
   Impose a procedural delay (public announcement, waiting period,
   independent review of the new implementation bytecode and storage
-  layout) before any `upgradeVaultImplementation` /
-  `upgradeLauncherImplementation` call.
+  layout) before any `upgradeVaultImplementation` call (either factory;
+  the launcher factory's `upgradeLauncherImplementation` alias included).
 - The beacon's `veilKind()` and `initialized()` checks are
   **mistake-proofing, not a security boundary**: both values are
   forgeable by a purpose-built implementation contract, and a fake

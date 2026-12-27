@@ -7,6 +7,20 @@ holding size. Shared-funder fresh clusters are excluded by the published
 standard below; excluded holders may appeal during the on-chain challenge
 period. Ephemeral keys are one-epoch-only.
 
+Sybil economics (BUG-HUNT-11A, operator policy, not enforced here): one
+leaf per address at a uniform denomination means a whale can split into
+N threshold-sized addresses for N leaves. That is only unprofitable if
+denomination < per-address round-trip cost of acquiring and holding the
+threshold for the TWAB window (buy+sell tax while the 10%/10% tax runs,
+AMM fee/slippage, capital lockup, price risk, claim gas x2). Two traps:
+(1) after the 30-day tax ends the round-trip cost collapses to AMM
+fee/slippage only, so post-tax epochs need a higher threshold and/or a
+lower denomination than tax-period epochs, or sybils funded from the
+earlier tax take the pool; (2) the >=3 shared-funder rule is a heuristic
+(2 per funder, aged wallets, exchange-funded wallets all bypass it), so
+it raises sybil cost, it does not bound sybil count. Price the
+denomination against the sybil cost at snapshot time, every epoch.
+
 Input JSON:
 {
   "chainId": 97, "vault": "0x...", "epochId": 1,

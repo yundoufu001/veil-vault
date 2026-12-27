@@ -6,4 +6,6 @@ deploy-output.json
 *.key
 .env
 claim-output.json
+__pycache__/
+*.pyc
 contracts/claim-output.json

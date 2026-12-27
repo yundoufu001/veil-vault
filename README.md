@@ -71,6 +71,43 @@ This is not a ZK system and does not claim to be one.
 What it does protect: reward amounts no longer reveal position size, and a
 claim does not have to land in the wallet that earned it.
 
+## Honest economic limits
+
+- Contributor allocation is not vesting-locked. Half the raise buys in the
+  launch transaction at the opening price (449,436.796 VEIL, about 44.9% of
+  supply, in the v9 demo) and contributors claim pro-rata immediately;
+  nothing stops an immediate dump into the pool, and the creator may also
+  contribute (there is no per-contributor cap), so a "raise" can be mostly
+  the creator's own money signalling demand. Contributors cannot withdraw
+  before launch, cancellation or the sale deadline, while the
+  creator/guardian may cancel at any time before launch: contributors bear
+  the lockup, the creator holds a free launch-or-cancel option.
+- Epoch caps are percentages of the vault's current balance, not of
+  organic tax revenue. Balance-delta accounting cannot tell tax from a
+  direct donation or wash-trade tax, so donating/wash-trading inflates
+  `unallocated` and therefore the 25% epoch / 50% rolling caps (mid-window
+  donations do not raise an already-pinned rolling base; a donation
+  before the first epoch of a window does). A mistaken transfer to the
+  vault is likewise epoch-able revenue, not recoverable.
+- Denomination must be priced against sybil cost, every epoch: one leaf
+  per threshold address means splitting is profitable whenever the
+  denomination exceeds the round-trip cost of holding the threshold.
+  After the 30-day tax ends that cost collapses (no 10%/10% tax), so
+  post-tax epochs need a higher threshold and/or lower denomination.
+  The builder's shared-funder cluster rule is a heuristic that raises
+  sybil cost; it does not bound sybil count.
+- Liveness is trusted, not enforced: only the operator opens epochs and
+  there is no distribution deadline or sunset sweep, so an inactive or
+  extorting operator stalls rewards until the guardian rotates them; a
+  guardian can veto every epoch or emergency-close one mid-claim
+  (unclaimed rights die, reserve returns) at gas cost only, with no bond
+  on either side. In the next contract revision (not the live v9
+  deployment below) denominations are floored at 0.001 quote units and
+  leafCount is capped at 65,536 (split larger sets across epochs) so
+  dust/fake-leaf epochs cannot cheaply occupy the challenge slot or lock
+  the reserve, but a material epoch's reserve still locks until its
+  deadline unless the guardian emergency-closes it.
+
 ## Live testnet deployment v9 (chain 97, 2026-12-27)
 
 | Item | Address / tx |
@@ -87,6 +124,7 @@ claim does not have to land in the wallet that earned it.
 | Epoch 1 open tx | `0x3579a1e37c7f21fbeb587d0a1e8c79c153070bf2cb4f039fcf82ab29aad91bbd` |
 | Epoch 1 | 16 leaves, 5.0 MockUSD denomination, 1-day challenge period running until 2026-12-28 23:56:05 CST (on-chain claimStart 1798473365); as of 2026-12-27, 0/16 claimed, totalClaimed 0 MockUSD, unallocated 246.853 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
 | Stealth claim | not yet — claim only after the challenge period ends 2026-12-28 23:56:05 CST (dry-run simulation reverts EpochInChallenge as expected); 0/16 claimed, not faked |
+| Epoch 1 root / dataHash | root `0xe8620e880cc5c6218580291378fc93956869578e101e61fd87df725c0c7039d0`, dataHash `0xe89daa5c897fc989fa67b0c43121c50b6e63b2954f4748a894c4333149b6a500`; full published leaf file `docs/epoch-1-leaves-v9.json` (added to this repo 2026-12-28, during the challenge period — not before `openEpoch`; recompute with `python3 tools/verify_datahash.py docs/epoch-1-leaves-v9.json --expect 0xe89daa5c897fc989fa67b0c43121c50b6e63b2954f4748a894c4333149b6a500`) |
 | Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 
 Historical note: v9 supersedes the earlier testnet deployments (v3/v4/v5/v6/v7/v8; v7 epoch 1 completed its first stealth claim 1/16 on 2026-12-27, tx `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2`)
@@ -179,6 +217,8 @@ price $1). Native BNB quotes are also supported by the contracts.
   LauncherFactory address as above)
 - `ui/veil-launcher.zip` — packaged Launcher component
   (sha256 `8af8cec689407eb55b8640551f7a1b63c5b1fc9d3a8d27e52756a12a924c2d20`, 4,597 bytes)
+- `docs/epoch-1-leaves-v9.json` — published v9 epoch-1 leaf file (16 leaf
+  hashes, root, dataHash; demo-labelled, see Epoch publication procedure)
 - `docs/GUARDIAN-ROTATION.md` — guardian rotation runbook (four
   independent guardian registries; rotate factories, then existing
   launchers, then existing vaults, reading back `guardian()` on each)
@@ -189,7 +229,11 @@ price $1). Native BNB quotes are also supported by the contracts.
 
 Component template provenance: official
 `flap-sh/flap-vault-component-template`
-(https://github.com/flap-sh/flap-vault-component-template). Commands used:
+(https://github.com/flap-sh/flap-vault-component-template), template/runtime
+version 0.1.56, runtime git head
+`1665d136efe89c63c761bf6f531c8da693db17f6` (both recorded inside
+`ui/veil-vault.zip` package metadata; pin that revision to reproduce the
+package). Commands used:
 `yarn vault:scaffold veil-vault`, `yarn vault:check`, `yarn vault:e2e`,
 `yarn vault:package`, `yarn vault:verify-package` (launcher component:
 `launcher:check-source`). The component depends on the template's
@@ -234,8 +278,16 @@ raise → launch → pool trades → tax dispatch → epoch → stealth claim).
 
 ## Reproduce the deployment
 
-Testnet only. You need a throwaway testnet wallet with at least 0.01 tBNB
-(gas plus the 0.005 tBNB salt-lock fee) and Foundry build artifacts:
+Testnet only. You need a throwaway testnet wallet and Foundry build
+artifacts. The script's preflight requires balance >= 20M gas at the
+current gas price (floored at 0.1 gwei) plus the 0.005 tBNB salt-lock
+fee, and exits before any paid transaction if short — at 1 gwei that is
+about 0.025 tBNB, so fund more than the bare minimum. Note the guardian
+is fixed in `script/deploy.py` to Flap's guardian address
+`0x00004d58290854c5E9880F4b5B1993c6Ad8b0000`: a reproduction deployment
+therefore has Flap's guardian (upgrade/veto power), not yours — edit
+`GUARDIAN` before deploying if you want your own. Python dependencies
+below are unpinned; no lockfile is provided.
 
 ```bash
 cd contracts
@@ -243,12 +295,11 @@ forge build
 pip install web3 eth-account eth-keys eth-hash eth-abi
 mkdir -p secrets   # git-ignored; never commit this directory
 # put your testnet-only key in secrets/testnet-wallet.txt as: Private key: 0x...
-# Mine a fresh salt first (script/mine_salt.py) and pass VEIL_SALT — the
-# committed salt was consumed by an earlier deployment and the script refuses to reuse it.
-# Set VEIL_META_CID to a real uploaded metadata CID (required, no default).
-# Do not set VEIL_OPERATOR to an
-# address whose key is not secrets/operator-key.json (the script signs
-# openEpoch with that file / a freshly generated operator key).
+python script/mine_salt.py        # prints salt=0x...; strip the 0x below
+export VEIL_SALT=<mined salt hex without 0x>   # committed default salt is consumed; script refuses to run without VEIL_SALT
+export VEIL_META_CID=<real uploaded metadata CID>  # required, no default
+# VEIL_OPERATOR is optional: unset, the script generates
+# secrets/operator-key.json and uses it; if set, it must match that file.
 python script/deploy.py
 ```
 
@@ -279,7 +330,10 @@ its leaves are deployer-generated, not snapshot-qualified. Pre-v1 demo
 epochs (v8 and earlier) used a different encoding and do not recompute
 under this definition; they are legacy, not quietly re-labelled.
 
-For every epoch, at or before `openEpoch`, the operator publishes the
+For every epoch, at or before `openEpoch`, the operator must publish the
+(v9 exception, disclosed: the epoch-1 leaf file reached this repo on
+2026-12-28, during — not before — the challenge period, so challengers
+had a shorter window than this procedure requires)
 **full** `tools/build_epoch.py` output (for a demo epoch, the full
 `epoch-leaves.json` written by `contracts/script/deploy.py`): leaves,
 root, leafCount, epochId, ruleVersion, snapshot block, threshold,
