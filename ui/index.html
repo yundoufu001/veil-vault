@@ -15,7 +15,7 @@ h2{font-size:22px;margin:0 0 14px}code{font-family:ui-monospace,Consolas,monospa
 .row{display:flex;justify-content:space-between;gap:18px;padding:11px 0;border-bottom:1px solid #1e2a42}.row:last-child{border:0}
 label{display:block;color:#9fb0cc;font-size:13px;margin:14px 0 6px}
 input{width:100%;background:#0b1020;border:1px solid #2a3a5c;color:#e8ecf6;border-radius:10px;padding:11px 12px;font-size:14px}
-button{margin-top:18px;width:100%;padding:13px;border:0;border-radius:11px;background:#f0b90b;color:#141414;font-weight:700;font-size:15px;cursor:not-allowed;opacity:.85}
+.warn{color:#f5c66b}.danger{color:#ff6b6b;font-weight:700}.ok{color:#7ee2a8}.preview{border:1px solid #6b5518;background:#1a1608;border-radius:12px;padding:14px;margin-top:16px}.preview code{color:#ffe9b0}input[type=checkbox]{width:auto;margin-right:8px}.check{display:flex;align-items:flex-start;gap:4px;color:#e8ecf6;font-size:13px;line-height:1.5;margin-top:12px}button{margin-top:18px;width:100%;padding:13px;border:0;border-radius:11px;background:#f0b90b;color:#141414;font-weight:700;font-size:15px;cursor:not-allowed;opacity:.85}
 .note{color:#93a4c2;font-size:13px;line-height:1.55;margin-top:12px}
 ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 .foot{margin-top:22px;color:#7f8fae;font-size:13px;line-height:1.6}
@@ -27,19 +27,19 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="sub">Privacy-preserving rewards for a Flap Pool Launch tax token. Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-27 (v8): challenge period running until 2026-12-28 19:26 CST, 0/16 claimed</div></div>
-<div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-27 (v9): challenge period running until 2026-12-28 23:56 CST, 0/16 claimed</div></div>
+<div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">5.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
 <div class="card"><div class="k">Claims</div><div class="v" id="claims">0 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 0</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 244.713</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 80.0 (16 x 5.0) · unallocated 246.853</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xDAc60c538e116bC9D1901F143d4557654C6d7540" target="_blank" rel="noopener"><code>0xDAc60c538e116bC9D1901F143d4557654C6d7540</code></a></div>
-<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x88ba2f0eF95Ed50cde998044BCF91bbc5e237777" target="_blank" rel="noopener"><code>0x88ba2f0eF95Ed50cde998044BCF91bbc5e237777</code></a></div>
-<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0x60DcBAB13338218e79bC4D9b196Ec46cc6fa971c" target="_blank" rel="noopener"><code>0x60DcBAB13338218e79bC4D9b196Ec46cc6fa971c</code></a></div>
-<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0xf1ae7f38002b0130160488e24c0f4a7cd43cb257ed98933e3a0d19305e30873c" target="_blank" rel="noopener"><code>0xf1ae7f38002b0130160488e24c0f4a7cd43cb257ed98933e3a0d19305e30873c</code></a></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-27 (chain 97, v8 deployment): epochCount=1, claimedCount=0/16, denomination=2.0 MockUSD, totalClaimed=0 MockUSD, unallocated=244713480616567201921 wei; 1-day challenge period running until 2026-12-28 19:26:37 CST, stealth claim only after it — 0/16 claimed, not faked.</p>
+<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xb8eD2F047Ed2B25263ac1ab6d23d23e5bdfF6c5a" target="_blank" rel="noopener"><code>0xb8eD2F047Ed2B25263ac1ab6d23d23e5bdfF6c5a</code></a></div>
+<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x808C40b01e22f1756f95c377f33d4bEA40387777" target="_blank" rel="noopener"><code>0x808C40b01e22f1756f95c377f33d4bEA40387777</code></a></div>
+<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0xCe0f5d9cFE4d7D5F879ccee6E00b5178cAE65824" target="_blank" rel="noopener"><code>0xCe0f5d9cFE4d7D5F879ccee6E00b5178cAE65824</code></a></div>
+<div class="row"><span>Epoch 1 open tx</span><a href="https://testnet.bscscan.com/tx/0x3579a1e37c7f21fbeb587d0a1e8c79c153070bf2cb4f039fcf82ab29aad91bbd" target="_blank" rel="noopener"><code>0x3579a1e37c7f21fbeb587d0a1e8c79c153070bf2cb4f039fcf82ab29aad91bbd</code></a></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-27 (chain 97, v9 deployment): epochCount=1, claimedCount=0/16, denomination=5.0 MockUSD, totalClaimed=0 MockUSD, unallocated=246852877444524101934 wei; 1-day challenge period running until 2026-12-28 23:56:05 CST, stealth claim only after it — 0/16 claimed, not faked.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
@@ -48,18 +48,67 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 </div>
 
 <div class="card"><h2>Claim (vaultUISchema: claim)</h2>
-<label for="f-epoch">epochId · uint256</label><input id="f-epoch" disabled value="1">
-<label for="f-eph">ephemeral · address (one-time eligibility key)</label><input id="f-eph" disabled placeholder="0x…">
-<label for="f-stealth">stealthRecipient · address (fresh address)</label><input id="f-stealth" disabled placeholder="0x…">
+<div class="preview" id="bindingPanel"><h2 style="font-size:16px">Binding assertions (anti-clone check)</h2>
+<div class="row"><span>Chain id</span><span id="bindChain">checking… (expected 97)</span></div>
+<div class="row"><span>Vault (pinned constant)</span><code id="bindVault">0xb8eD2F047Ed2B25263ac1ab6d23d23e5bdfF6c5a</code></div>
+<div class="row"><span>Vault taxToken() vs pinned tax token</span><span id="bindToken">checking…</span></div>
+<div class="row"><span>Vault factory (manifest)</span><code>0x15A3fDbF09e05d6Ca8296D6c375a54D782b89E2b</code></div>
+<div class="row"><span>Launcher factory (manifest)</span><code>0xb5c8393554C8C557BFF96758E318117a09B9F091</code></div>
+<p class="note">Factory addresses are manifest values shown for comparison and are <b>UNVERIFIED</b> in this page (no on-chain factory getter is read here) — unverified is not verified. The manifest tokenAddresses entry is only a package proof input, not by itself a production binding guarantee. On any MISMATCH below, do not sign or send funds: it may be a clone lookalike vault.</p>
+<p class="danger" id="bindAlert" hidden>BINDING MISMATCH — claim preview confirmation disabled. Do not sign for this vault.</p></div>
+<label for="f-epoch">epochId · uint256</label><input id="f-epoch" value="1" inputmode="numeric">
+<label for="f-eph">ephemeral · address (one-time eligibility key)</label><input id="f-eph" placeholder="0x…">
+<label for="f-stealth">stealthRecipient · address (fresh address)</label><input id="f-stealth" placeholder="0x…">
 <label for="f-proof">proof · bytes32[] Merkle siblings</label><input id="f-proof" disabled placeholder="[0x…, 0x…]">
-<label for="f-sig">signature · bytes (ephemeral key over claimDigest)</label><input id="f-sig" disabled placeholder="0x… (65 bytes)">
+<div class="preview"><h2 style="font-size:16px">Signature confirmation preview — check every field before signing</h2>
+<div class="row"><span>Vault</span><code>0xb8eD2F047Ed2B25263ac1ab6d23d23e5bdfF6c5a</code></div>
+<div class="row"><span>Chain id</span><code>97</code></div>
+<div class="row"><span>Epoch id</span><code id="pvEpoch">1</code></div>
+<div class="row"><span>Stealth recipient</span><code id="pvStealth">—</code></div>
+<div class="row"><span>Ephemeral key</span><code id="pvEph">—</code></div>
+<div class="row"><span>claimDigest (full, locally recomputed)</span><code id="pvDigest">enter a valid epoch id and stealth address to compute the digest</code></div>
+<p class="danger">NEVER paste a private key or seed phrase into this page. Only the 65-byte signature belongs in the signature field.</p>
+<p class="note warn">Raw-hash blind-signing risk: the ephemeral key signs a bare 32-byte digest, so a wallet can only show hex, not these fields. Verify vault / chain / epoch / stealth / digest above match what you intend before signing off-chain. EIP-712 typed-data signing is NOT implemented in this version (long-term migration); do not assume wallet field display protects you here.</p>
+<label class="check"><input type="checkbox" id="pvConfirm" disabled><span>I checked vault, chain id, epoch id, stealth recipient, ephemeral key and the full digest above, and I will only paste a signature — never a private key.</span></label></div>
+<label for="f-sig">signature · bytes (ephemeral key over claimDigest)</label><input id="f-sig" disabled placeholder="0x… (65 bytes) — enabled after preview confirmation">
 <button disabled>Preview only — wallet signing not wired in this build</button>
 <p class="note">Honest limits: pseudonymous, not anonymous, not ZK. The operator/snapshot builder knows the leaf-to-holder mapping; claim calldata carries the ephemeral key in plaintext and claim transactions are public; ephemeral/stealth are one-time on-chain, but a stealth address unrelated to the earning wallet is not enforced; stealth unlinkability also depends on funding gas without linking to a main wallet (relayer / fresh funding). Demo disclosure: the 16 epoch leaves and tax-generating trades are self-generated testnet activity, not organic holders or volume. Epoch/claim figures are as of 2026-12-27 unless the live RPC read below updates them.</p>
 </div></div>
 <p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (vault:verify-package passed on the generated file; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xDAc60c538e116bC9D1901F143d4557654C6d7540';
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xb8eD2F047Ed2B25263ac1ab6d23d23e5bdfF6c5a';
+const EXPECTED_CHAIN_ID=97,TAX_TOKEN='0x808C40b01e22f1756f95c377f33d4bEA40387777';
+let bindingMismatch=false;
+// Local keccak256 (BigInt lanes) so the preview digest is recomputed in
+// this page and never taken from an RPC/host response.
+const RC=[0x0000000000000001n,0x0000000000008082n,0x800000000000808an,0x8000000080008000n,0x000000000000808bn,0x0000000080000001n,0x8000000080008081n,0x8000000000008009n,0x000000000000008an,0x0000000000000088n,0x0000000080008009n,0x000000008000000an,0x000000008000808bn,0x800000000000008bn,0x8000000000008089n,0x8000000000008003n,0x8000000000008002n,0x8000000000000080n,0x000000000000800an,0x800000008000000an,0x8000000080008081n,0x8000000000008080n,0x0000000080000001n,0x8000000080008008n];
+const ROT=[[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]];
+const M64=(1n<<64n)-1n,rotl=(v,n)=>n===0?v:((v<<BigInt(n))|(v>>BigInt(64-n)))&M64;
+function keccak256(bytes){const rate=136,s=new Array(25).fill(0n);const padded=[...bytes,0x01];while(padded.length%rate!==rate-1)padded.push(0);padded.push(0x80);
+for(let off=0;off<padded.length;off+=rate){for(let i=0;i<rate;i++){const b=padded[off+i];if(b)s[i>>3]^=BigInt(b)<<BigInt(8*(i&7));}
+for(let round=0;round<24;round++){const C=[],D=[];for(let x=0;x<5;x++)C[x]=s[x]^s[x+5]^s[x+10]^s[x+15]^s[x+20];
+for(let x=0;x<5;x++)D[x]=C[(x+4)%5]^rotl(C[(x+1)%5],1);for(let x=0;x<5;x++)for(let y=0;y<5;y++)s[x+5*y]^=D[x];
+const B=new Array(25).fill(0n);for(let x=0;x<5;x++)for(let y=0;y<5;y++)B[y+5*((2*x+3*y)%5)]=rotl(s[x+5*y],ROT[x][y]);
+for(let x=0;x<5;x++)for(let y=0;y<5;y++)s[x+5*y]=B[x+5*y]^((~B[((x+1)%5)+5*y])&B[((x+2)%5)+5*y])&M64;s[0]^=RC[round];}}
+let out='';for(let i=0;i<32;i++)out+=Number((s[i>>3]>>BigInt(8*(i&7)))&0xffn).toString(16).padStart(2,'0');return out;}
+const hexBytes=h=>{const b=[];for(let i=0;i<h.length;i+=2)b.push(parseInt(h.slice(i,i+2),16));return b;};
+const wordHex=v=>v.toString(16).padStart(64,'0');
+function claimDigest(epochId,stealth){const inner=keccak256(hexBytes(wordHex(BigInt(VAULT))+wordHex(BigInt(EXPECTED_CHAIN_ID))+wordHex(epochId)+wordHex(BigInt(stealth))));
+return '0x'+keccak256([...new TextEncoder().encode('\x19Ethereum Signed Message:\n32'),...hexBytes(inner)]);}
+const isAddr=v=>/^0x[0-9a-fA-F]{40}$/.test(v)&&!/^0x0{40}$/.test(v);
+function updatePreview(){const epochRaw=document.getElementById('f-epoch').value.trim(),eph=document.getElementById('f-eph').value.trim(),stealth=document.getElementById('f-stealth').value.trim();
+let epochId=null;try{const v=BigInt(epochRaw);if(v>0n)epochId=v;}catch(e){}
+document.getElementById('pvEpoch').textContent=epochId===null?'—':epochId.toString();
+document.getElementById('pvStealth').textContent=isAddr(stealth)?stealth:'—';
+document.getElementById('pvEph').textContent=isAddr(eph)?eph:'—';
+const digest=(epochId!==null&&isAddr(stealth))?claimDigest(epochId,stealth):null;
+document.getElementById('pvDigest').textContent=digest||'enter a valid epoch id and stealth address to compute the digest';
+const confirm=document.getElementById('pvConfirm');confirm.checked=false;confirm.disabled=!digest||bindingMismatch;
+document.getElementById('f-sig').disabled=true;}
+for(const id of ['f-epoch','f-eph','f-stealth'])document.getElementById(id).addEventListener('input',updatePreview);
+document.getElementById('pvConfirm').addEventListener('change',e=>{document.getElementById('f-sig').disabled=!e.target.checked||bindingMismatch;});
+updatePreview();
 async function rpc(method,params){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
 try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:c.signal});
 const j=await r.json();if(j.error||typeof j.result!=='string')throw new Error('bad rpc result');return j.result}
@@ -70,7 +119,15 @@ const word=(hex,i)=>BigInt('0x'+hex.slice(2+i*64,2+(i+1)*64));
 function fmt(wei,dp){const scale=10n**BigInt(18-dp);const rounded=(wei+scale/2n)/scale;const s=rounded.toString().padStart(dp+1,'0');return dp?s.slice(0,-dp)+'.'+s.slice(-dp):s}
 const fmtDate=ts=>new Date(Number(ts)*1000).toISOString().replace('T',' ').slice(0,16)+' UTC';
 (async()=>{try{
-if(await rpc('eth_chainId',[])!=='0x61')throw new Error('wrong chain');
+const chainHex=await rpc('eth_chainId',[]),chainId=parseInt(chainHex,16);
+const bindChain=document.getElementById('bindChain');
+if(chainId!==EXPECTED_CHAIN_ID){bindingMismatch=true;bindChain.textContent='MISMATCH: RPC chain '+chainId+' (expected 97)';bindChain.className='danger';}
+else{bindChain.textContent='VERIFIED: 97';bindChain.className='ok';}
+try{const tt=await call('0x1fc928ae');const onChainToken='0x'+tt.slice(-40);const bindToken=document.getElementById('bindToken');
+if(onChainToken.toLowerCase()!==TAX_TOKEN.toLowerCase()){bindingMismatch=true;bindToken.textContent='MISMATCH: vault taxToken()='+onChainToken;bindToken.className='danger';}
+else{bindToken.textContent='VERIFIED: '+TAX_TOKEN;bindToken.className='ok';}}catch(e){const bt=document.getElementById('bindToken');bt.textContent='UNVERIFIED: taxToken() read failed';bt.className='warn';}
+if(bindingMismatch){document.getElementById('bindAlert').hidden=false;updatePreview();}
+if(chainId!==EXPECTED_CHAIN_ID)throw new Error('wrong chain');
 const e=word(await call('0x829965cc'),0),t=word(await call('0xd54ad2a1'),0),u=word(await call('0xdf1c455c'),0);
 document.getElementById('epoch').textContent=e.toString();
 document.getElementById('claimed').textContent=fmt(t,3);
@@ -83,7 +140,7 @@ document.getElementById('claims').textContent=claimed+' / '+leaves;
 document.getElementById('claimsSub').textContent='leafCount '+leaves+' · claimedCount '+claimed;
 document.getElementById('budget').textContent='MockUSD · epoch budget '+fmt(denom*leaves,1)+' ('+leaves+' x '+fmt(denom,1)+') · unallocated '+fmt(u,3);
 document.getElementById('epochStatus').textContent=closed?'Closed':now<start?'Challenge period · claims open '+fmtDate(start):now<=deadline?'Claims open until '+fmtDate(deadline):'Claim window ended '+fmtDate(deadline);
-document.getElementById('f-epoch').value=e.toString();
+document.getElementById('f-epoch').value=e.toString();updatePreview();
 extra=', denomination='+denom+' wei, leafCount='+leaves+', claimedCount='+claimed+', claimStart='+start+', deadline='+deadline+', closed='+closed;}
 document.getElementById('live').textContent='Live RPC read OK (chain 97): epochCount='+e+', totalClaimed='+t+' wei, unallocated='+u+' wei'+extra+'.';
 }catch(err){document.getElementById('live').textContent+=' (Live RPC read failed in this browser; showing the labelled snapshot above.)';}})();

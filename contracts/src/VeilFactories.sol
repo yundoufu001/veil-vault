@@ -126,10 +126,24 @@ contract VeilLauncherFactory {
         pendingGuardianExpiry = 0;
     }
 
-    /// @notice Upgrades the LAUNCHER beacon (named distinctly from the vault
-    ///         factory's upgradeVaultImplementation: same-name functions on
-    ///         both factories invited feeding the wrong implementation).
+    /// @notice Official ILauncherFactory upgrade entry point. Flap names it
+    ///         upgradeVaultImplementation on BOTH factories; on this factory
+    ///         it upgrades the LAUNCHER beacon, on VeilVaultFactory the
+    ///         VAULT beacon. The two are told apart by the factory address
+    ///         being called, and each beacon additionally pins the
+    ///         implementation kind (veilKind), so feeding a vault
+    ///         implementation here reverts instead of bricking launchers.
+    function upgradeVaultImplementation(address newImplementation) external {
+        _upgradeLauncherImplementation(newImplementation);
+    }
+
+    /// @notice Alias kept for existing tooling/tests; identical Guardian-only
+    ///         path as upgradeVaultImplementation above.
     function upgradeLauncherImplementation(address newImplementation) external {
+        _upgradeLauncherImplementation(newImplementation);
+    }
+
+    function _upgradeLauncherImplementation(address newImplementation) internal {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
         beacon.upgradeTo(newImplementation);
     }
@@ -142,7 +156,14 @@ contract VeilLauncherFactory {
         f[1] = FieldDescriptor("symbol", "string", "Token symbol", 0);
         f[2] = FieldDescriptor("meta", "metadata", "Logo and token details (metadata JSON CID)", 0);
         f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); single-use per creator, generate a fresh one per launch", 0);
-        f[4] = FieldDescriptor("targetRaise", "amount:BNB", "Raise target in raw quote units (scale by the chosen quote token decimals; native BNB = 18); half pools, half contributor buy", 0);
+        // Official amount:BNB semantics: decimals = 18, entering 5 in the
+        // form yields 5e18. targetRaise is denominated in the quote token's
+        // smallest units, so for native BNB or an 18-decimal ERC20 quote the
+        // form value is whole coins. A non-18-decimal ERC20 quote cannot be
+        // entered correctly through this form: use a custom creation page or
+        // a direct contract call with targetRaise in that token's smallest
+        // units.
+        f[4] = FieldDescriptor("targetRaise", "amount:BNB", "Raise target in quote smallest units; form scales by 18 decimals (enter 5 to get 5e18), so native BNB / 18-decimal ERC20 quote = whole coins. Non-18-decimal ERC20 quote: use a custom creation page or direct contract call. Half pools, half contributor buy", 18);
         f[5] = FieldDescriptor("saleDays", "select:uint16:1,7,14,30", "Contribution window (days)", 0);
         f[6] = FieldDescriptor("claimDays", "select:uint16:7,14,30,90", "Reward epoch claim window (days, min 7)", 0);
         f[7] = FieldDescriptor("quoteToken", "address", "Quote token; zero address = native BNB", 0);
@@ -219,11 +240,18 @@ contract VeilVaultFactory {
             revert NotFromLauncherFactory(creator);
         }
         if (vaultData.length != 128) revert InvalidVaultData();
-        (address namedLauncher, address operator, uint256 claimWindow, address quoteToken) =
-            abi.decode(vaultData, (address, address, uint256, address));
+        // vaultData layout mirrors vaultDataSchema(): claimDays is a uint16
+        // day count (official select:uint16 type), expanded to seconds here.
+        // The pre-v9 layout carried claimWindow seconds as uint256; such a
+        // word (>65535) now fails the uint16 decode check and reverts.
+        (address namedLauncher, address operator, uint16 claimDays, address quoteToken) =
+            abi.decode(vaultData, (address, address, uint16, address));
         if (quoteToken != p.quoteToken) revert InvalidVaultData();
         if (namedLauncher != creator) revert VaultDataLauncherMismatch(creator, namedLauncher);
-        if (operator == address(0) || operator == guardian || operator == creator || claimWindow < 7 days || claimWindow > 90 days) revert InvalidVaultData();
+        // Form offers select 7/14/30/90; direct callers may use any whole
+        // day count in [7, 90] (same superset pattern as saleDays).
+        if (operator == address(0) || operator == guardian || operator == creator || claimDays < 7 || claimDays > 90) revert InvalidVaultData();
+        uint256 claimWindow = uint256(claimDays) * 1 days;
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));
         emit VeilVaultCreated(vault, token, creator);
@@ -262,6 +290,12 @@ contract VeilVaultFactory {
         pendingGuardianExpiry = 0;
     }
 
+    /// @notice Official IDirectLaunchVaultFactory upgrade entry point;
+    ///         upgrades the VAULT beacon. The paired VeilLauncherFactory
+    ///         exposes the same function name for its launcher beacon:
+    ///         callers must distinguish by factory address, and each beacon
+    ///         pins its implementation kind, so a cross-fed implementation
+    ///         reverts.
     function upgradeVaultImplementation(address newImplementation) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
         beacon.upgradeTo(newImplementation);
@@ -273,21 +307,22 @@ contract VeilVaultFactory {
         FieldDescriptor[] memory f = new FieldDescriptor[](4);
         f[0] = FieldDescriptor("launcher", "address", "The VeilLauncher that is launching", 0);
         f[1] = FieldDescriptor("operator", "address", "Epoch operator (publishes Merkle roots, differs from creator)", 0);
-        f[2] = FieldDescriptor("claimWindow", "uint256", "Epoch claim window in seconds", 0);
+        f[2] = FieldDescriptor("claimDays", "select:uint16:7,14,30,90", "Epoch claim window (days, min 7); expanded to seconds by the factory", 0);
         f[3] = FieldDescriptor("quoteToken", "address", "Quote token; zero = native BNB", 0);
         schema.fields = f;
         schema.isArray = false;
     }
 
     function tokenCreationPolicies() external pure returns (FactoryPolicy[] memory policies) {
-        policies = new FactoryPolicy[](2);
+        // No static quoteToken policy: supported quotes are native BNB plus
+        // whichever ERC20 quotes the Portal has enabled, a live set that
+        // cannot be enumerated here. Listing only address(0) (the pre-v9
+        // policy) contradicted ERC20 support and could make a policy-driven
+        // creation form reject valid ERC20 quotes. Quote support is checked
+        // live instead: isQuoteTokenSupported() here and the launcher
+        // factory's creation-floor/quote-pair precheck.
+        policies = new FactoryPolicy[](1);
         policies[0] = FactoryPolicy({
-            target: "quoteToken",
-            operator: "in",
-            value: abi.encode(address(0)),
-            description: "Native BNB or a Portal-enabled ERC20 quote (checked live via launchQuoteConfig)."
-        });
-        policies[1] = FactoryPolicy({
             target: "vaultSlotBps",
             operator: "eq",
             value: abi.encode(uint256(VAULT_SLOT_BPS)),

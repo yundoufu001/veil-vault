@@ -18,8 +18,10 @@ Input JSON:
 Output JSON: sorted leaf hashes, root, leafCount, excluded (ephemeral hash +
 reason code; a hash of the public holder address would be dictionary-
 reversible over the known holder set, the one-time ephemeral is not),
-dataHash pinning this exact output. Anyone with the same input recomputes
-the same root and dataHash regardless of input ordering. Duplicate
+and dataHash under the single unified definition below (the same function
+contracts/script/deploy.py uses for its demo epoch; there is no second
+demo-only definition). Anyone with the same input recomputes the same
+root and dataHash regardless of input ordering. Duplicate
 ephemeral/holder, duplicate snapshot rows, zero addresses and
 ephemeral == holder (claim calldata would name the holder) = hard error.
 Requires eth_hash (PC) or pysha3; falls back to a clear error, never SHA3.
@@ -75,6 +77,67 @@ def merkle_root(leaves):
 
 
 ZERO = "0x" + "00" * 20
+
+# Unified dataHash definition (veil-datahash-v1, 2026-12-27). This is the
+# ONLY dataHash definition for both eligibility epochs (this builder) and
+# the deploy.py demo epoch. Pre-v9 demo epochs (e.g. v8) used a different
+# encoding (keccak of the sorted leaf-hex JSON list, hex without 0x); those
+# files are legacy and must not be presented as recomputing under v1.
+#   dataHash = keccak256(canonical JSON of
+#     {"epochId": int, "leafCount": int,
+#      "leaves": ["0x<64 lowercase hex>", ...] sorted ascending,
+#      "ruleVersion": str})
+# Canonical JSON = json.dumps(obj, sort_keys=True, separators=(",", ":"),
+# ensure_ascii=False).encode("utf-8"). Leaves already bind chainId, vault
+# and epochId via leafOf, so they are not repeated in the payload.
+# Scope limit, stated plainly: dataHash pins the leaf set, epoch and rule
+# version only. inputHash / excluded / snapshotBlock in the published
+# full output are NOT pinned by dataHash; the guardian must archive the
+# full published output (and its hash) at openEpoch time -- see README
+# "Epoch publication procedure".
+DATA_HASH_DEFINITION = (
+    "veil-datahash-v1: keccak256(canonical JSON "
+    "{epochId,leafCount,leaves(sorted,0x-lowercase),ruleVersion}; "
+    "sort_keys, separators=(',',':'), utf-8)"
+)
+
+
+def _normalise_leaf(x) -> str:
+    if isinstance(x, (bytes, bytearray)):
+        if len(x) != 32:
+            raise ValueError(f"leaf must be 32 bytes, got {len(x)}")
+        return "0x" + bytes(x).hex()
+    s = str(x).lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    if len(s) != 64:
+        raise ValueError(f"leaf hex must be 64 chars, got {len(s)}")
+    bytes.fromhex(s)  # validate hex
+    return "0x" + s
+
+
+def compute_data_hash(epoch_id, leaves, rule_version) -> bytes:
+    """Unified veil-datahash-v1. leaves: iterable of 32-byte values or
+    64-char hex strings (0x optional); order does not matter."""
+    if isinstance(epoch_id, bool) or int(epoch_id) <= 0:
+        raise ValueError("epochId must be a positive integer")
+    if not isinstance(rule_version, str) or not rule_version:
+        raise ValueError("ruleVersion must be a non-empty string")
+    normalised = sorted(_normalise_leaf(x) for x in leaves)
+    if not normalised:
+        raise ValueError("no leaves")
+    if len(set(normalised)) != len(normalised):
+        raise ValueError("duplicate leaves")
+    payload = {
+        "epochId": int(epoch_id),
+        "leafCount": len(normalised),
+        "leaves": normalised,
+        "ruleVersion": rule_version,
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return keccak(canonical)
 
 
 def build(inp: dict) -> dict:
@@ -160,8 +223,13 @@ def build(inp: dict) -> dict:
         return {"address": h["address"].lower(), "twab": str(int(h["twab"])),
                 "funder": (h.get("funder") or ZERO).lower(),
                 "fresh": bool(h.get("fresh", False))}
+    # BUG-HUNT-10: inputHash must pin the full context, else the same hash
+    # can be replayed across vault/epoch/threshold/rule/snapshot.
     input_canonical = json.dumps(
-        {"holders": sorted((canon_holder(h) for h in inp["holders"]),
+        {"chainId": int(inp["chainId"]), "vault": inp["vault"].lower(),
+         "epochId": int(inp["epochId"]), "threshold": str(threshold),
+         "ruleVersion": inp["ruleVersion"], "snapshotBlock": inp["snapshotBlock"],
+         "holders": sorted((canon_holder(h) for h in inp["holders"]),
             key=lambda h: h["address"]),
          "ephemerals": sorted(
             ({**e, "holder": e["holder"].lower(), "ephemeral": e["ephemeral"].lower()}
@@ -180,9 +248,10 @@ def build(inp: dict) -> dict:
         "leaves": ["0x" + x.hex() for x in leaves_sorted],
         "root": "0x" + merkle_root(leaves_sorted).hex(),
         "excluded": excluded,
+        "dataHashDefinition": DATA_HASH_DEFINITION,
     }
-    canonical = json.dumps(out, sort_keys=True, separators=(",", ":")).encode()
-    out["dataHash"] = "0x" + keccak(canonical).hex()
+    out["dataHash"] = "0x" + compute_data_hash(
+        out["epochId"], leaves_sorted, out["ruleVersion"]).hex()
     return out
 
 

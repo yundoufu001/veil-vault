@@ -223,8 +223,17 @@ contract VeilLauncher {
     ///         contributor chooses the recipient, so this adds no theft path.
     function refundTo(address recipient) external nonReentrant { _refundTo(recipient); }
 
+    /// @dev BUG-HUNT-10 (L1): refund/contributor recipients must not be
+    ///      self/precompile/token/hub/factory (self-burn or stranded).
+    function _badRecipient(address recipient) private view returns (bool) {
+        return recipient == address(0) || recipient == address(this) || recipient < address(0x100)
+            || recipient == hub || recipient == vaultFactory
+            || (quoteToken != address(0) && recipient == quoteToken)
+            || (token != address(0) && recipient == token);
+    }
+
     function _refundTo(address recipient) private {
-        if (recipient == address(0)) revert TransferFailed();
+        if (_badRecipient(recipient)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (launched || (!cancelled && block.timestamp < saleDeadline)) revert RefundUnavailable();
         uint256 amount = contributions[msg.sender];
@@ -235,7 +244,7 @@ contract VeilLauncher {
         if (quoteToken == address(0)) {
             (ok,) = recipient.call{value: amount}("");
         } else {
-            ok = _safeTransfer(quoteToken, recipient, amount);
+            ok = _transferExact(quoteToken, recipient, amount);
         }
         if (!ok) revert TransferFailed();
         emit Refunded(msg.sender, amount);
@@ -256,14 +265,14 @@ contract VeilLauncher {
     function claimContributorTo(address recipient) external nonReentrant { _claimContributorTo(recipient); }
 
     function _claimContributorTo(address recipient) private {
-        if (recipient == address(0)) revert TransferFailed();
+        if (_badRecipient(recipient)) revert TransferFailed();
         if (launching) revert LaunchInProgress();
         if (!launched) revert NotLaunched();
         if (contributorClaimed[msg.sender]) revert AlreadyClaimed();
         uint256 amount = contributorAllocation(msg.sender);
         if (amount == 0) revert NothingToRefund();
         contributorClaimed[msg.sender] = true;
-        if (!_safeTransfer(token, recipient, amount)) revert TransferFailed();
+        if (!_transferExact(token, recipient, amount)) revert TransferFailed();
         emit ContributorClaimed(msg.sender, amount);
     }
 
@@ -313,7 +322,7 @@ contract VeilLauncher {
         launching = false;
         // BUG-HUNT-9: no residual allowance to the Portal after launch
         // (classic leftover-approve drain surface if it spent < target).
-        if (quoteToken != address(0)) _safeApprove(quoteToken, hub, 0);
+        if (quoteToken != address(0)) emit HubAllowanceCleared(_safeApprove(quoteToken, hub, 0));
         token = token_;
         pool = pool_;
         boughtTokens = IERC20(token_).balanceOf(address(this));
@@ -323,9 +332,23 @@ contract VeilLauncher {
     function _safeCall(address tkn, bytes memory data) private returns (bool) {
         // BUG-C3: a codeless address returns empty success; never treat that
         // as a token transfer.
+        // BUG-HUNT-10 (M3): return value is advisory only (false-on-success
+        // XAUt-type, malformed returns); callers judge by balance delta /
+        // allowance readback, so a moved transfer is not bricked here.
         if (tkn.code.length == 0) return false;
-        (bool ok, bytes memory ret) = tkn.call(data);
-        return ok && (ret.length == 0 || abi.decode(ret, (bool)));
+        (bool ok,) = tkn.call(data);
+        return ok;
+    }
+
+    /// @dev BUG-HUNT-10 (M2): outbound transfer must debit exactly amount;
+    ///      true-noop/partial/extra-debit tokens revert the whole payout
+    ///      so the contributor/refund right is preserved, not burned.
+    function _transferExact(address tkn, address to, uint256 amount) private returns (bool) {
+        if (tkn.code.length == 0) return false;
+        uint256 beforeBal = IERC20(tkn).balanceOf(address(this));
+        if (beforeBal < amount) return false;
+        (bool ok,) = tkn.call(abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
+        return ok && IERC20(tkn).balanceOf(address(this)) == beforeBal - amount;
     }
     function _safeTransfer(address tkn, address to, uint256 amount) private returns (bool) {
         return _safeCall(tkn, abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
@@ -334,7 +357,22 @@ contract VeilLauncher {
         return _safeCall(tkn, abi.encodeWithSelector(IERC20.transferFrom.selector, from, to, amount));
     }
     function _safeApprove(address tkn, address spender, uint256 amount) private returns (bool) {
-        return _safeCall(tkn, abi.encodeWithSelector(IERC20.approve.selector, spender, amount));
+        // BUG-HUNT-10 (M3/M4): verify by allowance readback, not return value.
+        if (!_safeCall(tkn, abi.encodeWithSelector(IERC20.approve.selector, spender, amount))) return false;
+        try IERC20(tkn).allowance(address(this), spender) returns (uint256 a) {
+            return a == amount;
+        } catch { return false; }
+    }
+
+    event HubAllowanceCleared(bool cleared);
+
+    /// @notice BUG-HUNT-10 (M4): post-launch allowance cleanup was
+    ///         fire-and-forget; if it silently failed (zero-approve-revert
+    ///         token, pause/blacklist in the launch tx) the residual
+    ///         allowance stayed live forever with no retry path.
+    function clearHubAllowance() external nonReentrant {
+        if (quoteToken == address(0)) revert InvalidConfig();
+        emit HubAllowanceCleared(_safeApprove(quoteToken, hub, 0));
     }
 
     function _feeConfigs() private view returns (FeeConfig[] memory fees) {
@@ -344,7 +382,12 @@ contract VeilLauncher {
             bps: VAULT_SLOT_BPS,
             configData: abi.encode(FeeConfigVault({
                 vaultFactory: vaultFactory,
-                vaultData: abi.encode(address(this), operator, claimWindow, quoteToken)
+                // Layout mirrors VeilVaultFactory.vaultDataSchema():
+                // (launcher, operator, claimDays uint16, quoteToken).
+                // claimWindow is always a whole number of days
+                // (claimDays * 1 days at initialize), so this is exact,
+                // including for proxies initialized before this encoding.
+                vaultData: abi.encode(address(this), operator, uint16(claimWindow / 1 days), quoteToken)
             }))
         });
         fees[1] = FeeConfig({feeType: FeeSlotType.DEFLATION, bps: 10000 - VAULT_SLOT_BPS, configData: ""});

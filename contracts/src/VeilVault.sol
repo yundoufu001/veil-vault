@@ -91,6 +91,7 @@ contract VeilVault {
     event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
     event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
     event EpochEmergencyClosed(uint256 indexed epochId, uint256 returnedToUnallocated);
+    event SyncSkipped(); // BUG-HUNT-10: quote balanceOf unavailable on brake paths
 
     error NotOperator();
     error NotGuardian();
@@ -157,13 +158,33 @@ contract VeilVault {
     receive() external payable {}
 
     function _quoteBalance() internal view returns (uint256) {
-        return quoteToken == address(0) ? address(this).balance : IERC20(quoteToken).balanceOf(address(this));
+        if (quoteToken == address(0)) return address(this).balance;
+        // BUG-HUNT-10: low-level staticcall with exact returndata size; a
+        // reverting / return-bomb balanceOf must fail closed here, and the
+        // brake paths below use the best-effort variant instead.
+        (bool ok, bytes memory ret) =
+            quoteToken.staticcall(abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)));
+        if (!ok || ret.length != 32) revert TransferFailed();
+        return abi.decode(ret, (uint256));
     }
 
     function sync() public nonReentrant returns (uint256 delta) { return _sync(); }
 
-    function _sync() internal returns (uint256 delta) {
-        uint256 bal = _quoteBalance();
+    function _sync() internal returns (uint256 delta) { return _syncWith(_quoteBalance()); }
+
+    /// @dev BUG-HUNT-10 (M1): veto/close/emergency/rotate are the brake;
+    ///      a quote whose balanceOf reverts (pause/upgrade accident, or a
+    ///      creator+operator-chosen controllable quote) must not brick
+    ///      them during the challenge period. Skip sync, keep accounted.
+    function _syncBestEffort() internal {
+        if (quoteToken == address(0)) { _sync(); return; }
+        (bool ok, bytes memory ret) =
+            quoteToken.staticcall(abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)));
+        if (!ok || ret.length != 32) { emit SyncSkipped(); return; }
+        _syncWith(abi.decode(ret, (uint256)));
+    }
+
+    function _syncWith(uint256 bal) internal returns (uint256 delta) {
         if (bal > accounted) {
             delta = bal - accounted;
             accounted = bal;
@@ -273,7 +294,7 @@ contract VeilVault {
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
         if (block.timestamp >= e.claimStart) revert EpochStillOpen(epochId);
-        _sync();
+        _syncBestEffort();
         e.closed = true;
         epochVetoed[epochId] = true; // rolling window excludes vetoed budgets
         // Cooldown, not instant refill: open->veto->open loops would let a
@@ -299,7 +320,7 @@ contract VeilVault {
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
         if (block.timestamp <= e.deadline) revert EpochStillOpen(epochId);
-        _sync();
+        _syncBestEffort();
         e.closed = true;
         uint256 returned = e.denomination * (e.leafCount - e.claimedCount);
         uint256 absorbed = returned < reserveShortfall ? returned : reserveShortfall;
@@ -321,7 +342,7 @@ contract VeilVault {
         if (msg.sender != guardian) revert NotGuardian();
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
-        _sync();
+        _syncBestEffort();
         e.closed = true;
         uint256 returned = e.denomination * (e.leafCount - e.claimedCount);
         uint256 absorbed = returned < reserveShortfall ? returned : reserveShortfall;
@@ -377,17 +398,19 @@ contract VeilVault {
         // vault itself is never a fresh stealth recipient.
         if (ephemeralClaimed[ephemeral]) revert EphemeralReused();
         if (stealthClaimed[stealthRecipient]) revert StealthReused();
+        // BUG-HUNT-10 (L1): reuse the full separation set (creator/hub/
+        // vaultFactory included) plus pendingGuardian; paying creator/hub/
+        // factory links the claim and strands funds.
         if (
             stealthRecipient == ephemeral || stealthRecipient == operator || stealthRecipient == guardian
-                || stealthRecipient == launcher || stealthRecipient == address(this)
-                || stealthRecipient == taxToken || stealthRecipient == quoteToken
+                || stealthRecipient == pendingGuardian || _isSeparatedParty(stealthRecipient)
                 || stealthRecipient < address(0x100) // precompiles/system: native call succeeds, funds vanish
         ) revert StealthNotFresh();
         // An ephemeral that IS a known role/token address names that party in
         // claim calldata with certainty (builder laziness or key recycling).
         if (
-            ephemeral == operator || ephemeral == guardian || ephemeral == launcher
-                || ephemeral == address(this) || ephemeral == taxToken || ephemeral == quoteToken
+            ephemeral == operator || ephemeral == guardian || ephemeral == pendingGuardian
+                || _isSeparatedParty(ephemeral)
         ) revert StealthNotFresh();
         if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
         nullifierUsed[nullifier] = true;
@@ -402,9 +425,15 @@ contract VeilVault {
         } else {
             // BUG-C3: empty return from a codeless address is not payment.
             if (quoteToken.code.length == 0) revert TransferFailed();
-            (bool callOk, bytes memory ret) =
+            // BUG-HUNT-10 (M2/M3): judge by sender balance delta, not the
+            // return value. True-but-noop / partial-cap tokens would burn
+            // the nullifier unpaid; extra-debit tokens would eat reserves;
+            // false-on-success (XAUt-type) / malformed returns must not
+            // brick a transfer that actually moved exactly denomination.
+            uint256 beforeBal = _quoteBalance();
+            (bool callOk,) =
                 quoteToken.call(abi.encodeWithSelector(IERC20.transfer.selector, stealthRecipient, e.denomination));
-            ok = callOk && (ret.length == 0 || abi.decode(ret, (bool)));
+            ok = callOk && beforeBal >= e.denomination && _quoteBalance() == beforeBal - e.denomination;
         }
         if (!ok) revert TransferFailed();
         emit Claimed(epochId, stealthRecipient, e.denomination);
@@ -453,6 +482,9 @@ contract VeilVault {
         if (
             a == address(0) || a == launcher || a == address(this) || a == taxToken || a == quoteToken
         ) return true;
+        // BUG-HUNT-10: try/catch does NOT catch Solidity's extcodesize
+        // revert on a codeless launcher (found by atk10 direct-vault test).
+        if (launcher.code.length == 0) return false;
         try IVeilLauncherRoles(launcher).creator() returns (address c) {
             if (a == c) return true;
         } catch {}
@@ -489,7 +521,7 @@ contract VeilVault {
     ///         guardian must acceptGuardian(). A one-step typo/dead-address
     ///         rotation irreversibly kills veto+rotation+upgrade at once;
     ///         accept proves the new guardian controls its key and is alive.
-    function rotateGuardian(address newGuardian) external {
+    function rotateGuardian(address newGuardian) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)) {
             revert InvalidEpochParams();
@@ -501,7 +533,7 @@ contract VeilVault {
         emit GuardianRotationProposed(guardian, newGuardian);
     }
 
-    function cancelGuardianRotation() external {
+    function cancelGuardianRotation() external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (pendingGuardian == address(0)) revert InvalidEpochParams();
         emit GuardianRotationCancelled(guardian, pendingGuardian);
@@ -509,7 +541,7 @@ contract VeilVault {
         pendingGuardianExpiry = 0;
     }
 
-    function acceptGuardian() external {
+    function acceptGuardian() external nonReentrant {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian();
         if (block.timestamp > pendingGuardianExpiry) revert InvalidEpochParams();
         // Recheck at accept time: roles may have rotated since the proposal
@@ -569,13 +601,19 @@ contract VeilVault {
         m.inputs[2] = FieldDescriptor("stealthRecipient", "address", "Fresh stealth recipient", 0);
         m.inputs[3] = FieldDescriptor("proof", "bytes32[]", "Merkle proof", 0);
         m.inputs[4] = FieldDescriptor("signature", "bytes", "Ephemeral signature over claimDigest", 0);
+        // claim pays out of the vault; it pulls nothing from the caller, so
+        // approvals is truthfully empty (likewise every method below: none
+        // of the 13 performs a transferFrom). Void methods keep empty
+        // outputs; methods with return values declare them.
         m.outputs = new FieldDescriptor[](0); m.approvals = new ApproveAction[](0); m.isWriteMethod = true;
         schema.methods[0] = m;
         m = _simple("openEpoch", "Operator: publish eligibility root + leaf-list dataHash, fix standard denomination.", true, 4);
         m.inputs[0] = FieldDescriptor("root", "bytes32", "Merkle root", 0);
         m.inputs[1] = FieldDescriptor("dataHash", "bytes32", "Published leaf list hash", 0);
-        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units; fee-on-transfer quote fees are borne by the recipient", quoteDecimals);
+        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units; fee-on-transfer quote fees are borne by the recipient; if the quote issuer pauses/freezes the vault the claim window does not extend", quoteDecimals);
         m.inputs[3] = FieldDescriptor("leafCount", "uint256", "Eligible leaves (>=16)", 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("epochId", "uint256", "New epoch id", 0);
         schema.methods[1] = m;
         m = _simple("vetoEpoch", "Guardian: veto during 1-day challenge period.", true, 1);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
@@ -583,16 +621,26 @@ contract VeilVault {
         m = _simple("closeEpoch", "Anyone: after deadline return unclaimed reserve.", true, 1);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         schema.methods[3] = m;
-        schema.methods[4] = _simple("sync", "Anyone: recognise arrived tax revenue.", true, 0);
+        m = _simple("sync", "Anyone: recognise arrived tax revenue.", true, 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("delta", "uint256", "Newly recognised revenue in quote units", quoteDecimals);
+        schema.methods[4] = m;
         m = _simple("claimDigest", "Digest an ephemeral key signs.", false, 2);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("stealthRecipient", "address", "Stealth recipient", 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("digest", "bytes32", "Digest to sign with the ephemeral key", 0);
         schema.methods[5] = m;
         m = _simple("nullifierOf", "Nullifier for an ephemeral key in an epoch.", false, 2);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("ephemeral", "address", "Ephemeral key", 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("nullifier", "bytes32", "Nullifier for the ephemeral key in the epoch", 0);
         schema.methods[6] = m;
-        schema.methods[7] = _simple("unallocated", "Revenue not reserved for an epoch.", false, 0);
+        m = _simple("unallocated", "Revenue not reserved for an epoch.", false, 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("unallocated", "uint256", "Unallocated revenue in quote units", quoteDecimals);
+        schema.methods[7] = m;
         m = _simple("rotateOperator", "Guardian: rotate a lost/compromised operator.", true, 1);
         m.inputs[0] = FieldDescriptor("newOperator", "address", "New operator", 0);
         schema.methods[8] = m;

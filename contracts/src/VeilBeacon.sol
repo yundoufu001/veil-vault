@@ -5,9 +5,13 @@ pragma solidity ^0.8.26;
 ///         Shape follows the Flap Pool Launch audit checklist: deterministic
 ///         beacon-proxy deployment, Guardian-only upgrade path through the
 ///         factory, initialize-once implementations with initializers disabled
-///         on the implementation itself. Official base-class inheritance is
-///         merged on PC against the official src/flap files (see
-///         LEARN-COMPLETE.md E1); this file does not import upstream code.
+///         on the implementation itself. This is a self-written shape
+///         alignment only: no official Flap base class (LauncherFactoryBase,
+///         LauncherBase, DirectLaunchVaultFactoryBase, DirectLaunchVaultBase)
+///         is inherited anywhere in this project, and nothing here claims
+///         Flap mainnet enable eligibility, which per Flap's docs requires
+///         inheriting LauncherFactoryBase plus Flap audit/enable. This file
+///         does not import upstream code.
 interface IVeilKind { function veilKind() external pure returns (bytes32); }
 interface IVeilInitialized { function initialized() external view returns (bool); }
 interface IVeilProxyBeacon { function beacon() external view returns (address); }

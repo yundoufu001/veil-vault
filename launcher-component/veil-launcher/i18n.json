@@ -15,7 +15,13 @@
     "token": "Tax token",
     "pool": "Pool",
     "boughtTokens": "Tokens bought for contributors (raw units)",
-    "privacyNote": "Pseudonymous claiming, not anonymous, not ZK."
+    "privacyNote": "Pseudonymous claiming, not anonymous, not ZK.",
+    "chainId": "Chain id",
+    "expectedChain": "Expected chain id",
+    "factoryAddress": "Factory (manifest)",
+    "bindingMismatch": "BINDING MISMATCH: chain id does not match this component's manifest binding. This may be a clone lookalike launcher — do not contribute or send funds based on this page.",
+    "bindingUnverified": "Factory and launcher addresses cannot be verified from host props (no factory/launcher entry to assert against) and are UNVERIFIED, not verified. The manifest token entry, if any, is only a package proof input, not a production binding guarantee.",
+    "bindingVerified": "Chain binding verified."
   },
   "zh": {
     "title": "VeilVault 发射",
@@ -33,7 +39,13 @@
     "token": "税收代币",
     "pool": "池子",
     "boughtTokens": "为贡献者买入的代币（原始单位）",
-    "privacyNote": "假名领取，不是匿名，也不是 ZK。"
+    "privacyNote": "假名领取，不是匿名，也不是 ZK。",
+    "chainId": "Chain id",
+    "expectedChain": "期望 chain id",
+    "factoryAddress": "Factory（manifest）",
+    "bindingMismatch": "绑定不一致：chain id 与本组件 manifest 绑定不符。这可能是克隆山寨 launcher——不要据此页参与或转入资金。",
+    "bindingUnverified": "Factory 与 launcher 地址无法从 host props 验证（无可断言的 factory/launcher 条目），状态为未验证、不是已验证。Manifest 的 token 条目（如有）只是 package proof 输入，不是生产绑定保证。",
+    "bindingVerified": "链绑定已验证。"
   },
   "ko": {
     "title": "VeilVault 런치",
@@ -51,6 +63,12 @@
     "token": "세금 토큰",
     "pool": "풀",
     "boughtTokens": "기여자용 매수 토큰 (원시 단위)",
-    "privacyNote": "가명 클레임이며, 익명도 ZK도 아닙니다."
+    "privacyNote": "가명 클레임이며, 익명도 ZK도 아닙니다.",
+    "chainId": "Chain id",
+    "expectedChain": "예상 chain id",
+    "factoryAddress": "Factory (manifest)",
+    "bindingMismatch": "바인딩 불일치: chain id가 이 컴포넌트의 manifest 바인딩과 다릅니다. 클론 런처일 수 있으니 이 페이지를 근거로 참여하거나 자금을 보내지 마세요.",
+    "bindingUnverified": "Factory와 launcher 주소는 host props로 검증할 수 없어 미검증 상태이며, 검증된 것이 아닙니다. Manifest의 token 항목은 패키지 증명 입력일 뿐 프로덕션 바인딩 보장이 아닙니다.",
+    "bindingVerified": "체인 바인딩이 검증되었습니다."
   }
 }

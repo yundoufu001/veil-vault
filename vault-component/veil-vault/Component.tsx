@@ -14,12 +14,70 @@ import {
 import { Activity, ArrowRight, ShieldCheck, Wallet } from "lucide-react";
 import { AddressLink, Alert, Button, Card, CardContent, CardHeader, CardTitle, DetailTile, Input, Metric, StatusBadge, TxButton } from "@/src/ui";
 import type { TxButtonState } from "@/src/ui";
+import { encodeAbiParameters, encodePacked, keccak256 } from "viem";
 import { vaultAbi } from "./VaultABI";
 
 type EpochTuple = readonly [string, string, bigint, bigint, bigint, bigint, bigint, boolean];
 type ActionKey = "claim" | "sync";
 
+// --- Binding assertions (BUG-HUNT-10 High / clone-vault defence) ---
+// These constants mirror manifest.json match.bindings[0] for this artifact.
+// They MUST be updated together with manifest.json on every redeploy (v9):
+// a stale constant here disables claim (fail-closed), it never silently
+// blesses a different factory/token.
+// NOTE on material wording: manifest tokenAddresses is only a package
+// proof input, not by itself a production binding guarantee. The token
+// check below is an extra component-side assertion for this deployment,
+// not a claim that the manifest alone binds production vaults.
+const EXPECTED_CHAIN_ID = 97;
+const EXPECTED_FACTORY_ADDRESS = "0x15A3fDbF09e05d6Ca8296D6c375a54D782b89E2b";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x808C40b01e22f1756f95c377f33d4bEA40387777"];
+// manifest.json carries no vault address, so vault-vs-manifest cannot be
+// asserted from props; it is reported as unverified, never as verified.
+
+type EpochPhase = "none" | "challenge" | "open" | "closed" | "ended" | "exhausted";
+type EpochInfo = { denomination: bigint; leafCount: bigint; claimedCount: bigint; claimStart: bigint; deadline: bigint; closed: boolean };
+
+function phaseOf(epoch: EpochInfo | undefined, nowSeconds: number): EpochPhase {
+  if (!epoch) return "none";
+  if (epoch.closed) return "closed";
+  if (epoch.leafCount > 0n && epoch.claimedCount >= epoch.leafCount) return "exhausted";
+  if (BigInt(nowSeconds) < epoch.claimStart) return "challenge";
+  if (BigInt(nowSeconds) > epoch.deadline) return "ended";
+  return "open";
+}
+
+// Flap Vault UI discipline: every button is phase-gated and unavailable
+// actions stay rendered but disabled (never hidden).
+function isActionAvailableForPhase(action: ActionKey, phase: EpochPhase): boolean {
+  if (action === "claim") return phase === "open";
+  // sync() is permissionless revenue accounting, independent of epoch phase.
+  return true;
+}
+
+function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+}
+
+type BindingStatus = "verified" | "mismatch" | "unverified";
+interface BindingCheck { key: string; status: BindingStatus; expected: string; actual: string; }
+
+// Local recomputation of VeilVault.claimDigest so the preview never has to
+// trust an RPC/host-supplied digest (raw-hash blind-signing defence):
+// keccak256("\x19Ethereum Signed Message:\n32" ++
+//   keccak256(abi.encode(vault, chainId, epochId, stealthRecipient)))
+function computeClaimDigest(vault: string, epochId: bigint, stealth: string): string {
+  const inner = keccak256(
+    encodeAbiParameters(
+      [{ type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "address" }],
+      [vault as Address, BigInt(EXPECTED_CHAIN_ID), epochId, stealth as Address],
+    ),
+  );
+  return keccak256(encodePacked(["string", "bytes32"], ["\x19Ethereum Signed Message:\n32", inner]));
+}
+
 interface VaultSnapshot {
+  taxToken: Address | null;
   quoteToken: Address;
   quoteSymbol: string;
   quoteDecimals: number;
@@ -28,14 +86,7 @@ interface VaultSnapshot {
   epochCount: bigint;
   unallocated: bigint;
   totalClaimed: bigint;
-  epoch?: {
-    denomination: bigint;
-    leafCount: bigint;
-    claimedCount: bigint;
-    claimStart: bigint;
-    deadline: bigint;
-    closed: boolean;
-  };
+  epoch?: EpochInfo;
 }
 
 function formatDateTime(timestamp?: bigint) {
@@ -58,6 +109,10 @@ export default function VeilVault(_props: VaultComponentProps) {
   const [proofInput, setProofInput] = useState("");
   const [signature, setSignature] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [previewConfirmed, setPreviewConfirmed] = useState(false);
+  const [claimEpoch, setClaimEpoch] = useState<{ id: bigint; info: EpochInfo } | null>(null);
+  const [onChainDigest, setOnChainDigest] = useState<string | null>(null);
+  const claimEpochSeqRef = useRef(0);
   const resetTimerRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0); // BUG-HUNT-7: drop out-of-order read responses
 
@@ -103,11 +158,18 @@ export default function VeilVault(_props: VaultComponentProps) {
             : BigInt(nowSeconds) > epoch.deadline
               ? t("states.ended")
               : t("states.claimsOpen");
-  const claimsOpen = Boolean(epoch) && !epoch?.closed && BigInt(nowSeconds) >= (epoch?.claimStart ?? 0n) && BigInt(nowSeconds) <= (epoch?.deadline ?? 0n);
+  // claimsOpen is bound to the epochId in the form: claimEpoch is re-read
+  // whenever epochIdInput changes (see effect below), and a stale read for
+  // a different id counts as phase "none" so claim stays disabled.
+  const selectedEpochId = (() => { try { const v = BigInt(epochIdInput.trim()); return v > 0n ? v : null; } catch { return null; } })();
+  const claimPhase: EpochPhase =
+    claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? phaseOf(claimEpoch.info, nowSeconds) : "none";
+  const claimsOpen = isActionAvailableForPhase("claim", claimPhase);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    const [quoteToken, operator, guardian, epochCount, unallocated, totalClaimed] = await Promise.all([
+    const [taxToken, quoteToken, operator, guardian, epochCount, unallocated, totalClaimed] = await Promise.all([
+      sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "taxToken" }).catch(() => null),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "quoteToken" }),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "operator" }),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "guardian" }),
@@ -134,6 +196,7 @@ export default function VeilVault(_props: VaultComponentProps) {
         : undefined;
     if (seq !== loadSeqRef.current) return;
     setSnapshot({
+      taxToken,
       quoteToken,
       quoteSymbol,
       quoteDecimals,
@@ -170,6 +233,91 @@ export default function VeilVault(_props: VaultComponentProps) {
     };
   }, []);
 
+  // Re-read the selected epoch whenever epochId changes (and periodically),
+  // so phase gating / claimsOpen always describe the epoch being claimed.
+  useEffect(() => {
+    if (selectedEpochId === null) { setClaimEpoch(null); return; }
+    const seq = ++claimEpochSeqRef.current;
+    const read = () => {
+      void sdk
+        .readContract<EpochTuple>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "epochs", args: [selectedEpochId] })
+        .then((tuple) => {
+          if (seq !== claimEpochSeqRef.current) return;
+          // root == 0 means the epoch does not exist on-chain.
+          if (!tuple[0] || /^0x0{64}$/.test(tuple[0])) { setClaimEpoch(null); return; }
+          setClaimEpoch({ id: selectedEpochId, info: { denomination: tuple[2], leafCount: tuple[3], claimedCount: tuple[4], claimStart: tuple[5], deadline: tuple[6], closed: tuple[7] } });
+        })
+        .catch(() => { if (seq === claimEpochSeqRef.current) setClaimEpoch(null); });
+    };
+    read();
+    const timer = setInterval(read, 15000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [epochIdInput, context.vaultAddress, sdk, sdk.refetchNonce]);
+
+  const stealthValid = isValidAddress(stealth.trim()) && stealth.trim() !== ZERO_ADDRESS;
+  const ephemeralValid = isValidAddress(ephemeral.trim()) && ephemeral.trim() !== ZERO_ADDRESS;
+  const localDigest =
+    selectedEpochId !== null && stealthValid && context.vaultAddress
+      ? (() => { try { return computeClaimDigest(context.vaultAddress, selectedEpochId, stealth.trim()); } catch { return null; } })()
+      : null;
+
+  // Cross-check the locally computed digest against the vault's own
+  // claimDigest() read; a disagreement disables claim (fake-RPC defence).
+  useEffect(() => {
+    if (selectedEpochId === null || !stealthValid) { setOnChainDigest(null); return; }
+    let cancelled = false;
+    void sdk
+      .readContract<string>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "claimDigest", args: [selectedEpochId, stealth.trim() as Address] })
+      .then((digest) => { if (!cancelled) setOnChainDigest(String(digest)); })
+      .catch(() => { if (!cancelled) setOnChainDigest(null); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [epochIdInput, stealth, context.vaultAddress, sdk, sdk.refetchNonce]);
+  const digestMismatch = Boolean(localDigest && onChainDigest && localDigest.toLowerCase() !== onChainDigest.toLowerCase());
+
+  // Binding assertions: assert everything props/sdk actually provide;
+  // anything not provided is "unverified", never silently "verified".
+  const bindingChecks: BindingCheck[] = [
+    {
+      key: "chain",
+      status: Number(context.chainId) === EXPECTED_CHAIN_ID ? "verified" : "mismatch",
+      expected: String(EXPECTED_CHAIN_ID),
+      actual: String(context.chainId ?? "-"),
+    },
+    {
+      key: "factory",
+      status: !context.factoryAddress ? "unverified" : sameAddress(context.factoryAddress, EXPECTED_FACTORY_ADDRESS) ? "verified" : "mismatch",
+      expected: EXPECTED_FACTORY_ADDRESS,
+      actual: context.factoryAddress || "-",
+    },
+    {
+      key: "token",
+      status: !context.tokenAddress
+        ? "unverified"
+        : EXPECTED_PROOF_TOKEN_ADDRESSES.some((a) => sameAddress(a, context.tokenAddress))
+          ? "verified"
+          : "mismatch",
+      expected: EXPECTED_PROOF_TOKEN_ADDRESSES.join(", "),
+      actual: context.tokenAddress || "-",
+    },
+    {
+      key: "vaultTaxToken",
+      status: !snapshot?.taxToken || !context.tokenAddress ? "unverified" : sameAddress(snapshot.taxToken, context.tokenAddress) ? "verified" : "mismatch",
+      expected: context.tokenAddress || "-",
+      actual: snapshot?.taxToken || "-",
+    },
+    {
+      key: "vault",
+      // No vault address in manifest/props to assert against.
+      status: !context.vaultAddress || sameAddress(context.vaultAddress, ZERO_ADDRESS) ? "mismatch" : "unverified",
+      expected: "-",
+      actual: context.vaultAddress || "-",
+    },
+  ];
+  const bindingMismatch = bindingChecks.some((check) => check.status === "mismatch");
+  const bindingUnverified = bindingChecks.some((check) => check.status === "unverified");
+
   const buttonState = (action: ActionKey) => (activeAction === action ? txState : "idle");
 
   const runAction = useCallback(
@@ -202,6 +350,18 @@ export default function VeilVault(_props: VaultComponentProps) {
   );
 
   async function handleClaim() {
+    if (bindingMismatch || digestMismatch) {
+      setError(t("errors.bindingMismatch"));
+      return;
+    }
+    if (!isActionAvailableForPhase("claim", claimPhase)) {
+      setError(t("errors.phaseUnavailable"));
+      return;
+    }
+    if (!previewConfirmed) {
+      setError(t("errors.previewNotConfirmed"));
+      return;
+    }
     if (!context.userAddress) {
       setError(t("errors.connectWallet"));
       return;
@@ -272,6 +432,10 @@ export default function VeilVault(_props: VaultComponentProps) {
   }
 
   async function handleSync() {
+    if (bindingMismatch) {
+      setError(t("errors.bindingMismatch"));
+      return;
+    }
     if (!context.userAddress) {
       setError(t("errors.connectWallet"));
       return;
@@ -374,7 +538,7 @@ export default function VeilVault(_props: VaultComponentProps) {
                 label={t("labels.claimed")}
                 value={epoch ? `${epoch.claimedCount.toString()} / ${epoch.leafCount.toString()}` : "-"}
                 hint={epochStatus}
-                tone={claimsOpen ? "success" : "warning"}
+                tone={phaseOf(epoch, nowSeconds) === "open" ? "success" : "warning"}
               />
               <Metric
                 label={t("labels.unallocated")}
@@ -385,6 +549,29 @@ export default function VeilVault(_props: VaultComponentProps) {
           </div>
 
           {riskLevel === null ? <Alert tone="danger">{t("notices.riskMissing")}</Alert> : null}
+          {bindingMismatch ? (
+            <Alert tone="danger">{t("binding.mismatchWarning")}</Alert>
+          ) : bindingUnverified ? (
+            <div role="status" className="rounded-[12px] border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm font-medium leading-5 text-amber-200">
+              {t("binding.unverifiedNote")}
+            </div>
+          ) : null}
+          <div className="rounded-[14px] border border-white/10 bg-black/25 p-3 sm:p-4">
+            <div className="text-sm font-semibold text-[#eaf1f8]">{t("binding.title")}</div>
+            <div className="mt-2 space-y-1.5">
+              {bindingChecks.map((check) => (
+                <div key={check.key} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5">
+                  <span className={check.status === "mismatch" ? "font-bold text-red-400" : check.status === "verified" ? "font-semibold text-emerald-300" : "font-semibold text-amber-300"}>
+                    {check.status === "verified" ? t("binding.verified") : check.status === "mismatch" ? t("binding.mismatch") : t("binding.unverified")}
+                  </span>
+                  <span className="font-medium text-[#7c8899]">{check.key === "chain" ? t("binding.chain") : check.key === "factory" ? t("binding.factory") : check.key === "token" ? t("binding.token") : check.key === "vaultTaxToken" ? t("binding.vaultTaxToken") : t("binding.vault")}</span>
+                  <span className="min-w-0 break-all font-mono text-[#c8dcff]">{check.actual}</span>
+                  {check.expected !== "-" ? <span className="min-w-0 break-all font-mono text-[#5a6678]">({t("binding.expected")}: {check.expected})</span> : null}
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-xs font-medium leading-5 text-[#7c8899]">{t("binding.proofTokenNote")}</p>
+          </div>
           {error ? <Alert tone="danger">{error}</Alert> : null}
 
           <div className="grid min-w-0 [&>*]:min-w-0 grid-cols-2 overflow-hidden rounded-[14px] border border-white/10 sm:rounded-[16px] lg:grid-cols-4">
@@ -437,34 +624,71 @@ export default function VeilVault(_props: VaultComponentProps) {
             <div className="mt-3 grid min-w-0 [&>*]:min-w-0 gap-3 sm:grid-cols-2">
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.epochId")}</span>
-                <Input value={epochIdInput} onChange={(event) => { setEpochIdInput(event.target.value); setSignature(""); }} inputMode="numeric" className="min-w-0" />
+                <Input value={epochIdInput} onChange={(event) => { setEpochIdInput(event.target.value); setSignature(""); setPreviewConfirmed(false); }} inputMode="numeric" className="min-w-0" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.ephemeral")}</span>
-                <Input value={ephemeral} onChange={(event) => { setEphemeral(event.target.value); setSignature(""); }} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
+                <Input value={ephemeral} onChange={(event) => { setEphemeral(event.target.value); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.stealth")}</span>
-                <Input value={stealth} onChange={(event) => { setStealth(event.target.value); setSignature(""); }} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
+                <Input value={stealth} onChange={(event) => { setStealth(event.target.value); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.proof")}</span>
                 <Input value={proofInput} onChange={(event) => setProofInput(event.target.value)} placeholder={t("claim.proofPlaceholder")} className="min-w-0 break-all" />
               </label>
+              <div className="min-w-0 space-y-2 rounded-[12px] border border-amber-400/40 bg-amber-400/[0.07] p-3 sm:col-span-2">
+                <div className="text-sm font-semibold text-amber-200">{t("preview.title")}</div>
+                <dl className="space-y-1 text-xs leading-5">
+                  {[
+                    [t("preview.vault"), context.vaultAddress || "-"],
+                    [t("preview.chainId"), `${EXPECTED_CHAIN_ID} (${t("binding.expected")}) / ${context.chainId ?? "-"}`],
+                    [t("preview.epochId"), selectedEpochId !== null ? selectedEpochId.toString() : "-"],
+                    [t("preview.stealth"), stealthValid ? stealth.trim() : "-"],
+                    [t("preview.ephemeral"), ephemeralValid ? ephemeral.trim() : "-"],
+                    [t("preview.digest"), localDigest ?? t("preview.digestPending")],
+                  ].map(([label, value]) => (
+                    <div key={label} className="flex min-w-0 flex-wrap gap-x-2">
+                      <dt className="font-medium text-[#7c8899]">{label}</dt>
+                      <dd className="min-w-0 break-all font-mono text-[#eaf1f8]">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {digestMismatch ? <p role="alert" className="text-xs font-bold leading-5 text-red-400">{t("errors.digestMismatch")}</p> : null}
+                <p className="text-xs font-semibold leading-5 text-red-300">{t("preview.noPrivateKey")}</p>
+                <p className="text-xs font-medium leading-5 text-amber-100/90">{t("preview.rawHashWarning")}</p>
+                <p className="text-xs font-medium leading-5 text-[#7c8899]">{t("preview.eip712NotImplemented")}</p>
+                <label className="flex min-w-0 items-start gap-2 text-xs font-semibold leading-5 text-[#eaf1f8]">
+                  <input
+                    type="checkbox"
+                    checked={previewConfirmed}
+                    disabled={!localDigest || bindingMismatch || digestMismatch}
+                    onChange={(event) => setPreviewConfirmed(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                  <span>{t("preview.confirmLabel")}</span>
+                </label>
+              </div>
               <label className="min-w-0 space-y-1 sm:col-span-2">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.signature")}</span>
-                <Input value={signature} onChange={(event) => setSignature(event.target.value)} placeholder={t("claim.signaturePlaceholder")} className="min-w-0 break-all" />
+                <Input value={signature} onChange={(event) => setSignature(event.target.value)} placeholder={t("claim.signaturePlaceholder")} disabled={!previewConfirmed} className="min-w-0 break-all" />
               </label>
             </div>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">
-              <TxButton idleLabel={t("buttons.claim")} state={buttonState("claim")} onClick={() => void handleClaim()} disabled={!context.userAddress || wrongNetwork || !claimsOpen || activeAction !== null} />
-              <TxButton idleLabel={t("buttons.sync")} state={buttonState("sync")} onClick={() => void handleSync()} disabled={!context.userAddress || wrongNetwork || activeAction !== null} />
+              <TxButton idleLabel={t("buttons.claim")} state={buttonState("claim")} onClick={() => void handleClaim()} disabled={!context.userAddress || wrongNetwork || bindingMismatch || digestMismatch || !previewConfirmed || !isActionAvailableForPhase("claim", claimPhase) || activeAction !== null} />
+              <TxButton idleLabel={t("buttons.sync")} state={buttonState("sync")} onClick={() => void handleSync()} disabled={!context.userAddress || wrongNetwork || bindingMismatch || !isActionAvailableForPhase("sync", claimPhase) || activeAction !== null} />
               {wrongNetwork ? (
                 <Button type="button" variant="secondary" onClick={() => void handleSwitchNetwork()}>
                   {t("buttons.switchNetwork")}
                 </Button>
               ) : null}
             </div>
+            {!isActionAvailableForPhase("claim", claimPhase) ? (
+              <p role="status" className="mt-2 text-xs font-medium leading-5 text-amber-200">
+                {t("phase.unavailableHint")} {claimPhase === "none" ? t("phase.none") : claimPhase === "challenge" ? t("phase.challenge") : claimPhase === "open" ? t("phase.open") : claimPhase === "closed" ? t("phase.closed") : claimPhase === "ended" ? t("phase.ended") : t("phase.exhausted")}
+              </p>
+            ) : null}
           </div>
         </CardContent>
       </Card>

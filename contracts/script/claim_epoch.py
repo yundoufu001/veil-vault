@@ -38,7 +38,8 @@ def main():
     except ImportError:
         from web3.middleware import geth_poa_middleware
         w3.middleware_onion.inject(geth_poa_middleware, layer=0)
-    assert w3.eth.chain_id == 97
+    if w3.eth.chain_id != 97:  # BUG-HUNT-10: assert is stripped by python -O
+        sys.exit('BLOCKED: RPC chain_id != 97')
     art = json.load(open(os.path.join(BASE, "out", "VeilVault.sol", "VeilVault.json")))
     vault = w3.eth.contract(address=vault_addr, abi=art["abi"])
     challenge_until = vault.functions.challengeUntil().call()
@@ -82,7 +83,8 @@ def main():
         proof.append(level[idx ^ 1])
         level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
         idx //= 2
-    assert "0x" + level[0].hex() == out["epoch_root"], "root mismatch"
+    if "0x" + level[0].hex() != out["epoch_root"]:
+        sys.exit("BLOCKED: locally rebuilt root != deploy-output epoch_root")
 
     stealth_path = os.path.join(
         BASE, "secrets", f"stealth-claim-{vault_addr.lower()}-{epoch_id}.json")
@@ -102,11 +104,25 @@ def main():
                 os.unlink(tmp)
             raise
     if vault.functions.stealthClaimed(stealth.address).call():
-        sys.exit("BLOCKED: stealth already claimed on-chain; delete the per-epoch "
-                 "stealth file to generate a fresh one (reuse would revert/link)")
+        # BUG-HUNT-10: NEVER tell the operator to delete this file -- if a
+        # prior run broadcast and then crashed, this stealth already holds
+        # the claimed funds and this file is its only key.
+        sys.exit("BLOCKED: stealth already claimed on-chain. Do NOT delete "
+                 f"{stealth_path}: it may hold claimed funds. Check its balance; "
+                 "for a further claim use a new epoch/vault stealth file.")
     print(f"ephemeral={eph.address} stealth={stealth.address} proof_len={len(proof)}")
 
-    digest = vault.functions.claimDigest(epoch_id, stealth.address).call()
+    # BUG-HUNT-10 (Critical): never blind-sign an RPC-supplied digest. A
+    # hijacked/fake RPC can return claimDigest(epoch, attackerStealth) and
+    # the ephemeral would sign a valid theft. Recompute locally and only
+    # sign our own digest; RPC value is a cross-check, not the source.
+    inner = keccak(bytes(12) + bytes.fromhex(vault_addr[2:])
+                   + (97).to_bytes(32, "big") + epoch_id.to_bytes(32, "big")
+                   + bytes(12) + bytes.fromhex(stealth.address[2:]))
+    digest = keccak(b"\x19Ethereum Signed Message:\n32" + inner)
+    rpc_digest = vault.functions.claimDigest(epoch_id, stealth.address).call()
+    if bytes(rpc_digest) != digest:
+        sys.exit("BLOCKED: RPC claimDigest != locally computed digest (fake/hijacked RPC?)")
     sig = eph.unsafe_sign_hash(digest).signature
     args = [epoch_id, eph.address, stealth.address, proof, bytes(sig)]
 
@@ -132,11 +148,12 @@ def main():
     tx = vault.functions.claim(*args).build_transaction({
         "from": relay.address, "gas": 500_000,
         "nonce": w3.eth.get_transaction_count(relay.address),
-        "chainId": 97, "gasPrice": max(w3.eth.gas_price, 100_000_000)})
+        "chainId": 97, "gasPrice": min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)})  # BUG-HUNT-10: cap RPC-quoted gasPrice
     h = w3.eth.send_raw_transaction(relay.sign_transaction(tx).raw_transaction)
     receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
     print(f"claim tx={h.hex()} status={receipt.status} gas={receipt.gasUsed}")
-    assert receipt.status == 1
+    if receipt.status != 1:
+        sys.exit(f'BLOCKED: claim tx reverted status={receipt.status}')
     usd = w3.eth.contract(address=out.get("quote", "0x190C989D5665a0e404B444b53CAE9AbCfb600157"),
                           abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
                                 "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]}])

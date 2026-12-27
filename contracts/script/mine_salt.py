@@ -3,6 +3,7 @@
 Token = EIP-1167 clone of TOKEN_IMPL, CREATE2-deployed by the Portal.
 Usage: python mine_salt.py [seed-prefix]
 """
+import secrets
 import sys
 
 from eth_hash.auto import keccak
@@ -17,7 +18,11 @@ INIT_HASH = keccak(
 
 
 def main() -> None:
-    prefix = sys.argv[1] if len(sys.argv) > 1 else "veil-demo-"
+    # BUG-HUNT-10: default seed must be secret entropy, not the published
+    # deterministic "veil-demo-" (anyone could precompute/lock the same
+    # salt and squat the predicted token). Explicit argv prefix remains
+    # for reproducibility tests only; it is visible in the process list.
+    prefix = sys.argv[1] if len(sys.argv) > 1 else secrets.token_hex(16)
     i = 0
     while True:
         i += 1

@@ -40,6 +40,90 @@ META_CID = os.environ.get("VEIL_META_CID", "")  # required: real uploaded CID
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = {}
 
+# Unified dataHash (veil-datahash-v1, 2026-12-27): the demo epoch uses the
+# SAME definition as tools/build_epoch.py -- there is no demo-only encoding
+# any more (pre-v9 demo epochs such as v8 used keccak of the sorted
+# leaf-hex JSON list without 0x; those are legacy, see
+# tools/verify_datahash.py). Definition:
+#   dataHash = keccak256(canonical JSON of
+#     {"epochId": int, "leafCount": int,
+#      "leaves": ["0x<64 lowercase hex>", ...] sorted ascending,
+#      "ruleVersion": str})
+# Canonical JSON = json.dumps(obj, sort_keys=True, separators=(",", ":"),
+# ensure_ascii=False).encode("utf-8").
+# The demo ruleVersion below is deliberately distinct from any eligibility
+# rule version: demo leaves are deployer-generated, not snapshot-qualified
+# holders, and the published epoch-leaves file says so (demo: true,
+# inputHash: null -- there is no eligibility input to hash).
+DATA_HASH_DEFINITION = (
+    "veil-datahash-v1: keccak256(canonical JSON "
+    "{epochId,leafCount,leaves(sorted,0x-lowercase),ruleVersion}; "
+    "sort_keys, separators=(',',':'), utf-8)"
+)
+DEMO_RULE_VERSION = "veil-demo-deployer-generated-v1"
+
+
+def _compute_data_hash_fallback(epoch_id, leaves, rule_version):
+    """Byte-identical copy of tools/build_epoch.py compute_data_hash, used
+    only when that file is not present next to this deployment tree (the
+    PC deploy layout may not carry tools/). tools/verify_datahash.py
+    --self-test extracts this function and asserts it agrees with the
+    shared implementation, so the copy cannot silently drift."""
+    if isinstance(epoch_id, bool) or int(epoch_id) <= 0:
+        raise ValueError("epochId must be a positive integer")
+    if not isinstance(rule_version, str) or not rule_version:
+        raise ValueError("ruleVersion must be a non-empty string")
+
+    def _normalise_leaf(x):
+        if isinstance(x, (bytes, bytearray)):
+            if len(x) != 32:
+                raise ValueError(f"leaf must be 32 bytes, got {len(x)}")
+            return "0x" + bytes(x).hex()
+        s = str(x).lower()
+        if s.startswith("0x"):
+            s = s[2:]
+        if len(s) != 64:
+            raise ValueError(f"leaf hex must be 64 chars, got {len(s)}")
+        bytes.fromhex(s)
+        return "0x" + s
+
+    normalised = sorted(_normalise_leaf(x) for x in leaves)
+    if not normalised:
+        raise ValueError("no leaves")
+    if len(set(normalised)) != len(normalised):
+        raise ValueError("duplicate leaves")
+    payload = {
+        "epochId": int(epoch_id),
+        "leafCount": len(normalised),
+        "leaves": normalised,
+        "ruleVersion": rule_version,
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return keccak(canonical)
+
+
+def _load_compute_data_hash():
+    """Prefer the shared implementation in tools/build_epoch.py (same
+    function object the eligibility builder uses); fall back to the
+    identical copy above if tools/ is absent in this layout."""
+    path = os.path.join(os.path.dirname(BASE), "tools", "build_epoch.py")
+    if os.path.isfile(path):
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("veil_build_epoch", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.compute_data_hash
+        except Exception as exc:  # never fail a paid deployment over this
+            print(f"shared build_epoch.py not loadable ({exc}); "
+                  "using identical local dataHash implementation")
+    return _compute_data_hash_fallback
+
+
+compute_data_hash = _load_compute_data_hash()
+
 
 def artifact(name):
     import glob
@@ -305,15 +389,32 @@ def main():
     while len(level) > 1:
         level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
     root = level[0]
-    data_hash = keccak(json.dumps([x.hex() for x in leaves], separators=(",", ":")).encode())
-    # Publishable leaf list (hashes only) so guardian/judges can recompute
-    # the root; note this demo dataHash is NOT tools/build_epoch.py output.
+    # Unified veil-datahash-v1, same function/definition as
+    # tools/build_epoch.py (see compute_data_hash above). The demo
+    # ruleVersion marks these leaves as deployer-generated, not
+    # snapshot-qualified; there is no eligibility input, so inputHash
+    # is explicitly null rather than a fabricated hash.
+    data_hash = compute_data_hash(epoch_id, leaves, DEMO_RULE_VERSION)
+    # Publishable leaf list (hashes only) with every field a third party
+    # needs to recompute root and dataHash (tools/verify_datahash.py).
+    # Legacy snake_case keys are kept for older local tooling; the
+    # camelCase keys are the v1 format.
     with open(os.path.join(BASE, "epoch-leaves.json"), "w") as f:
-        json.dump({"vault": vault_addr, "epoch_id": epoch_id,
+        json.dump({"chainId": 97, "vault": vault_addr,
+                   "epochId": epoch_id, "epoch_id": epoch_id,
+                   "leafCount": len(leaves),
                    "leaves": ["0x" + x.hex() for x in leaves],
-                   "root": "0x" + root.hex(), "data_hash": "0x" + data_hash.hex(),
-                   "note": "demo leaves are deployer-generated; dataHash = keccak of "
-                           "the sorted leaf-hex JSON list, not build_epoch.py output"}, f, indent=2)
+                   "root": "0x" + root.hex(),
+                   "ruleVersion": DEMO_RULE_VERSION,
+                   "demo": True, "inputHash": None,
+                   "dataHash": "0x" + data_hash.hex(),
+                   "data_hash": "0x" + data_hash.hex(),
+                   "dataHashDefinition": DATA_HASH_DEFINITION,
+                   "note": "demo leaves are deployer-generated testnet activity, "
+                           "not snapshot-qualified holders; dataHash uses the "
+                           "unified veil-datahash-v1 definition (same as "
+                           "tools/build_epoch.py), recompute with "
+                           "tools/verify_datahash.py"}, f, indent=2)
     denomination = next((d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17]
                          if d * 64 <= revenue), None)
     if denomination is None:

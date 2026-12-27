@@ -7,10 +7,12 @@ pragma solidity ^0.8.26;
 // assert current behaviour and pass both ways; they are labelled as such.
 
 import {VeilVault} from "../src/VeilVault.sol";
+import {VeilBeacon, VeilBeaconProxy} from "../src/VeilBeacon.sol";
 import {VeilLauncher, VeilConfig} from "../src/VeilLauncher.sol";
 import {VeilLauncherFactory, VeilVaultFactory} from "../src/VeilFactories.sol";
 import {
-    CreateTaxTokenParams, CreatorBuyParams, Distribution, FeeConfigVault,
+    CreateTaxTokenParams, CreatorBuyParams, Distribution, DistributionTarget,
+    FeeConfig, FeeConfigVault,
     FeeSlotType, LauncherRecord, GraduationFloorParams, GraduationFloorResult
 } from "../src/FlapTypes.sol";
 
@@ -235,6 +237,43 @@ contract AtkRejectingWallet {
     function refundTo(address r) external { launcher.refundTo(r); }
     function claimTo(address r) external { launcher.claimContributorTo(r); }
     receive() external payable { revert("no plain transfers"); }
+}
+
+
+/// @dev BUG-HUNT-10 weird ERC20: mode 1 true-noop, 2 partial 50%,
+///      3 extra-debit 110%, 4 false-on-success; balanceOf can revert.
+contract AtkWeirdERC20 {
+    uint8 public decimals = 18;
+    uint8 public mode;
+    bool public balanceReverts;
+    mapping(address => uint256) public balanceOfMap;
+    mapping(address => mapping(address => uint256)) public allowance;
+    function setMode(uint8 m) external { mode = m; }
+    function setBalanceReverts(bool b) external { balanceReverts = b; }
+    function mint(address to, uint256 amount) external { balanceOfMap[to] += amount; }
+    function balanceOf(address a) external view returns (uint256) {
+        require(!balanceReverts, "paused");
+        return balanceOfMap[a];
+    }
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount; return mode != 4;
+    }
+    function _move(address from, address to, uint256 amount) internal returns (bool) {
+        if (mode == 1) return true; // true but nothing moves
+        uint256 debit = mode == 3 ? amount * 110 / 100 : amount;
+        uint256 credit = mode == 2 ? amount / 2 : amount;
+        require(balanceOfMap[from] >= debit, "bal");
+        balanceOfMap[from] -= debit; balanceOfMap[to] += credit;
+        return mode != 4;
+    }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        return _move(msg.sender, to, amount);
+    }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount, "allow");
+        allowance[from][msg.sender] -= amount;
+        return _move(from, to, amount);
+    }
 }
 
 contract VeilAttackTest {
@@ -1042,7 +1081,8 @@ contract VeilAttackTest {
         require(launcher.contributions(alice) == 800 ether, "contribution not consumed by phantom refund");
     }
 
-    // ---- BUG-C4: schema decimals follow quote (6), launcher schema raw (0) ----
+    // ---- BUG-C4: schema decimals follow quote (6); v9: targetRaise is
+    // official amount:BNB with decimals 18 (form enter 5 -> 5e18) ----
     function test_atk8_schemaDecimalsFollowQuote() public {
         AtkERC20 quote = new AtkERC20();
         quote.setDecimals(6);
@@ -1059,7 +1099,7 @@ contract VeilAttackTest {
         require(launcher.launched(), "launched");
         VeilVault vault = VeilVault(payable(portal.lastVault()));
         require(vault.vaultUISchema().methods[1].inputs[2].decimals == 6, "denomination decimals = quote decimals");
-        require(launcherFactory.launcherDataSchema().fields[4].decimals == 0, "targetRaise raw units, no false 18");
+        require(launcherFactory.launcherDataSchema().fields[4].decimals == 18, "targetRaise amount:BNB decimals 18");
     }
 
     // ---- BUG-HUNT-9: factory guardian rotation rotates upgrade authority ----
@@ -1161,5 +1201,226 @@ contract VeilAttackTest {
         avm.prank(guardian);
         avm.expectRevert();
         vault.rotateOperator(creator);
+    }
+
+    // ---- BUG-HUNT-10: weird quote tokens / brake paths ----
+    function _directVault(address quote) internal returns (VeilVault vault) {
+        VeilVault impl = new VeilVault();
+        VeilBeacon beacon = new VeilBeacon(address(impl), address(this), keccak256("VeilVault"));
+        bytes memory init = abi.encodeCall(VeilVault.initialize,
+            (address(0x7A11), quote, address(0x1A11), operator, guardian, 7 days));
+        vault = VeilVault(payable(address(new VeilBeaconProxy(address(beacon), init))));
+    }
+    function _weirdEpoch(AtkWeirdERC20 q)
+        internal returns (VeilVault vault, address[] memory eph, uint256[] memory pks, bytes32[] memory proof)
+    {
+        vault = _directVault(address(q));
+        q.mint(address(vault), 100 ether);
+        vault.sync();
+        bytes32 root;
+        (root, proof, eph, pks) = _tree16(vault, 1, 0xD10, 0);
+        avm.prank(operator);
+        vault.openEpoch(root, keccak256("l10"), 1 ether, 16);
+    }
+    function test_atk10_balanceOfRevertDoesNotBrickVeto() public {
+        AtkWeirdERC20 q = new AtkWeirdERC20();
+        (VeilVault vault,,,) = _weirdEpoch(q);
+        q.setBalanceReverts(true);
+        avm.prank(guardian);
+        vault.vetoEpoch(1); // brake path: best-effort sync, must not revert
+        require(vault.unallocated() == 100 ether, "reserve returned despite balanceOf revert");
+    }
+    function test_atk10_trueNoopClaimRevertsAndRightPreserved() public {
+        AtkWeirdERC20 q = new AtkWeirdERC20();
+        (VeilVault vault, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) = _weirdEpoch(q);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA40);
+        bytes memory sig = _sig(pks[0], vault, 1, stealth);
+        q.setMode(1);
+        avm.expectRevert();
+        vault.claim(1, eph[0], stealth, proof, sig);
+        require(!vault.ephemeralClaimed(eph[0]), "right not burned");
+        q.setMode(3); // extra-debit also rejected
+        avm.expectRevert();
+        vault.claim(1, eph[0], stealth, proof, sig);
+        q.setMode(0);
+        vault.claim(1, eph[0], stealth, proof, sig);
+        require(q.balanceOf(stealth) == 1 ether, "paid after token fixed");
+    }
+    function test_atk10_falseOnSuccessClaimPays() public {
+        AtkWeirdERC20 q = new AtkWeirdERC20();
+        (VeilVault vault, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) = _weirdEpoch(q);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA41);
+        q.setMode(4);
+        vault.claim(1, eph[0], stealth, proof, _sig(pks[0], vault, 1, stealth));
+        require(q.balanceOf(stealth) == 1 ether, "XAUt-type false return still pays");
+    }
+    function test_atk10_refundTrueNoopPreservesContribution() public {
+        AtkWeirdERC20 q = new AtkWeirdERC20();
+        VeilConfig memory c = _config(keccak256("weirdrefund"), 2000 ether);
+        c.quoteToken = address(q);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        q.mint(alice, 5 ether);
+        avm.prank(alice);
+        q.approve(address(launcher), 5 ether);
+        avm.prank(alice);
+        launcher.contributeQuote(5 ether);
+        avm.prank(creator);
+        launcher.cancel();
+        q.setMode(1);
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.refund();
+        require(launcher.contributions(alice) == 5 ether, "contribution preserved");
+        q.setMode(0);
+        avm.prank(alice);
+        launcher.refund();
+        require(q.balanceOf(alice) == 5 ether, "refunded in full");
+        // Bad recipients rejected.
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.refundTo(address(launcher));
+    }
+
+    // ---- v9 (LEARN-VERIFY-FLAP-1227 #3): official upgrade name on the
+    // launcher factory, Guardian-only, kind pin rejects a vault impl ----
+    function test_v9_launcherFactoryOfficialUpgradeName() public {
+        require(
+            VeilLauncherFactory.upgradeVaultImplementation.selector == bytes4(0x17e4c4d9),
+            "official ILauncherFactory selector"
+        );
+        VeilLauncher impl = new VeilLauncher();
+        // Non-guardian reverts under the official name.
+        avm.prank(alice);
+        avm.expectRevert();
+        launcherFactory.upgradeVaultImplementation(address(impl));
+        // Guardian feeding a VAULT implementation is rejected by kind pin.
+        VeilVault vaultImpl = new VeilVault();
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcherFactory.upgradeVaultImplementation(address(vaultImpl));
+        // Guardian upgrades the launcher beacon via the official name.
+        avm.prank(guardian);
+        launcherFactory.upgradeVaultImplementation(address(impl));
+        require(launcherFactory.beacon().implementation() == address(impl), "launcher beacon upgraded");
+        // Alias still works for existing tooling.
+        VeilLauncher impl2 = new VeilLauncher();
+        avm.prank(guardian);
+        launcherFactory.upgradeLauncherImplementation(address(impl2));
+        require(launcherFactory.beacon().implementation() == address(impl2), "alias upgraded");
+    }
+
+    function _strEq(string memory a, string memory b) internal pure returns (bool) {
+        return keccak256(bytes(a)) == keccak256(bytes(b));
+    }
+
+    // ---- v9 (#6/#7 + B8): schema decimals/type and policy口径 ----
+    function test_v9_schemasAndPolicies() public {
+        // targetRaise: amount:BNB, decimals 18, no "raw units" wording.
+        require(_strEq(launcherFactory.launcherDataSchema().fields[4].name, "targetRaise"), "field name");
+        require(_strEq(launcherFactory.launcherDataSchema().fields[4].fieldType, "amount:BNB"), "field type");
+        require(launcherFactory.launcherDataSchema().fields[4].decimals == 18, "decimals 18");
+        // vaultData claimDays: official closed-table select type, not uint256.
+        require(_strEq(vaultFactory.vaultDataSchema().fields[2].name, "claimDays"), "vault field name");
+        require(
+            _strEq(vaultFactory.vaultDataSchema().fields[2].fieldType, "select:uint16:7,14,30,90"),
+            "vault field type in closed table"
+        );
+        // B8: no static quoteToken policy listing only native; ERC20 quote
+        // support is live-checked and must not be contradicted by policies.
+        require(vaultFactory.tokenCreationPolicies().length == 1, "one policy");
+        require(_strEq(vaultFactory.tokenCreationPolicies()[0].target, "vaultSlotBps"), "only slot policy");
+        AtkERC20 quote = new AtkERC20();
+        require(vaultFactory.isQuoteTokenSupported(address(0)), "native supported");
+        require(vaultFactory.isQuoteTokenSupported(address(quote)), "erc20 supported live");
+    }
+
+    // ---- v9 (#7): claimDays uint16 layout end to end ----
+    function test_v9_claimDaysLayoutEndToEnd() public {
+        VeilConfig memory c = _config(keccak256("claimdays14"), 3 ether);
+        c.claimDays = 14;
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        require(launcher.claimWindow() == 14 days, "launcher window seconds");
+        avm.prank(alice);
+        launcher.contribute{value: 3 ether}();
+        require(launcher.launched(), "launched");
+        VeilVault vault = VeilVault(payable(portal.lastVault()));
+        require(vault.claimWindow() == 14 days, "vault window = claimDays * 86400");
+    }
+
+    function _vaultLaunchParams(address, bytes memory vaultData)
+        internal view returns (bytes memory)
+    {
+        CreateTaxTokenParams memory p;
+        p.totalSupply = 1_000_000 ether;
+        p.poolToken = 1_000_000 ether;
+        p.poolQuote = 1 ether;
+        p.creatorBuyQuote = 1 ether;
+        p.feeConfigs = new FeeConfig[](1);
+        p.feeConfigs[0] = FeeConfig({
+            feeType: FeeSlotType.VAULT,
+            bps: 9000,
+            configData: abi.encode(FeeConfigVault({vaultFactory: address(vaultFactory), vaultData: vaultData}))
+        });
+        Distribution memory d;
+        d.target = DistributionTarget.NONE;
+        return abi.encode(p, d);
+    }
+
+    // ---- v9 (#7): newVault decodes uint16 days; bounds and old layout ----
+    function test_v9_newVaultClaimDaysDecode() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("nvdays"), 3 ether)))));
+        address token = address(0x70CE01);
+        // Below floor (6 days) and above cap (91 days) revert.
+        avm.prank(address(portal));
+        avm.expectRevert();
+        vaultFactory.newVault(token, address(launcher), 0,
+            _vaultLaunchParams(address(launcher), abi.encode(address(launcher), operator, uint16(6), address(0))));
+        avm.prank(address(portal));
+        avm.expectRevert();
+        vaultFactory.newVault(token, address(launcher), 0,
+            _vaultLaunchParams(address(launcher), abi.encode(address(launcher), operator, uint16(91), address(0))));
+        // Pre-v9 layout (claimWindow seconds as uint256) fails closed.
+        avm.prank(address(portal));
+        avm.expectRevert();
+        vaultFactory.newVault(token, address(launcher), 0,
+            _vaultLaunchParams(address(launcher), abi.encode(address(launcher), operator, uint256(7 days), address(0))));
+        // Valid 30 days decodes to 30 * 86400 seconds in the vault.
+        avm.prank(address(portal));
+        address vaultAddr = vaultFactory.newVault(token, address(launcher), 0,
+            _vaultLaunchParams(address(launcher), abi.encode(address(launcher), operator, uint16(30), address(0))));
+        require(VeilVault(payable(vaultAddr)).claimWindow() == 30 days, "30 days expanded");
+    }
+
+    // ---- v9 (#5): vaultUISchema outputs for returning methods ----
+    function test_v9_vaultUISchemaOutputs() public {
+        (, VeilVault vault) = _launch(keccak256("uioutputs"), 3 ether);
+        // claim: void, and truthfully no approval (pays out, pulls nothing).
+        require(vault.vaultUISchema().methods[0].outputs.length == 0, "claim void");
+        require(vault.vaultUISchema().methods[0].approvals.length == 0, "claim no approve");
+        // openEpoch -> epochId uint256.
+        require(vault.vaultUISchema().methods[1].outputs.length == 1, "openEpoch output");
+        require(_strEq(vault.vaultUISchema().methods[1].outputs[0].name, "epochId"), "epochId name");
+        require(_strEq(vault.vaultUISchema().methods[1].outputs[0].fieldType, "uint256"), "epochId type");
+        // sync -> delta uint256.
+        require(vault.vaultUISchema().methods[4].outputs.length == 1, "sync output");
+        require(_strEq(vault.vaultUISchema().methods[4].outputs[0].fieldType, "uint256"), "sync type");
+        // claimDigest -> bytes32 (generic UI claim flow needs the digest).
+        require(vault.vaultUISchema().methods[5].outputs.length == 1, "claimDigest output");
+        require(_strEq(vault.vaultUISchema().methods[5].outputs[0].fieldType, "bytes32"), "digest type");
+        // nullifierOf -> bytes32; unallocated -> uint256.
+        require(_strEq(vault.vaultUISchema().methods[6].outputs[0].fieldType, "bytes32"), "nullifier type");
+        require(_strEq(vault.vaultUISchema().methods[7].outputs[0].fieldType, "uint256"), "unallocated type");
+        // No method declares an approval: none performs transferFrom.
+        for (uint256 i = 0; i < 13; ++i) {
+            require(vault.vaultUISchema().methods[i].approvals.length == 0, "no approvals anywhere");
+        }
     }
 }
