@@ -24,4 +24,6 @@ export const vaultAbi = parseAbi([
   "function closeEpoch(uint256 epochId)",
   "function emergencyCloseEpoch(uint256 epochId)",
   "function cancelGuardianRotation()",
+  "function minDenomination() view returns (uint256)",
+  "function MAX_LEAVES() view returns (uint256)",
 ]);

@@ -150,7 +150,7 @@ contract VeilLauncherFactory {
 
     function launcherDataSchema() external pure returns (LauncherDataSchema memory schema) {
         schema.description =
-            "VeilVault launch: raise to target; half seeds the pool, half buys in the launch tx for pro-rata contributor claims. 90% of tax (10%/10%, 30 days) funds uniform-denomination privacy reward epochs, 10% burned. Missed target or cancellation refunds in full. Creation fee is the non-refundable salt-lock fee. Target must clear the Flap creation floor (pool half).";
+            "VeilVault launch: raise to target; half seeds the pool, half buys in the launch tx for pro-rata contributor claims (no vesting: claimable immediately, roughly 45% of supply at the opening price in the demo; the creator may also contribute, there is no per-contributor cap, and contributors cannot withdraw before launch/cancel/deadline -- creator/guardian may cancel any time before launch). 90% of tax (10%/10%, 30 days) funds uniform-denomination privacy reward epochs, 10% burned. Missed target or cancellation refunds in full. Creation fee is the non-refundable salt-lock fee. Target must clear the Flap creation floor (pool half).";
         FieldDescriptor[] memory f = new FieldDescriptor[](9);
         f[0] = FieldDescriptor("name", "string", "Token name", 0);
         f[1] = FieldDescriptor("symbol", "string", "Token symbol", 0);

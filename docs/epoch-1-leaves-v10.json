@@ -1,0 +1,33 @@
+{
+  "chainId": 97,
+  "vault": "0x44DEfe1AfDa3165310865437aadC6033c6bcE273",
+  "epochId": 1,
+  "epoch_id": 1,
+  "leafCount": 16,
+  "leaves": [
+    "0x0173756d988c83c08e9a6420632d75f86de997bb5e997358cb88b82f2e57e92e",
+    "0x048bb37f767801ad749d96eaabe56387cd3732d81a2b749dcbbe211943d647be",
+    "0x06ba467d386317f02834e9465188d36e371afad6742b584ad9209b84b84fcbe8",
+    "0x229805ee85c23c134f103ae32690b5a1852d1ff6179d2ce550d7e183fb51a99a",
+    "0x2d06396101529f185296db930f706d27e0133a35ceb99e09a697d080b5e9853f",
+    "0x5ab64de789d38fdac516f146188a0bfbe0b7e89d218710b41563a336c0159d50",
+    "0x5d39dd1c9ce7a97566fb37b259c6a8206605f3f27509a3996d3d9decb580a8b4",
+    "0x7c4b673562f4e5b2872cc66114372aa9f9941e4bd23d215d98291aaa4632d366",
+    "0x823f0f47754caf41a2f9fc213111fa8d3523264c902f9d5fa5037c031ce58286",
+    "0x98bbc46b3b935506891b7dcd338b927e28f370193025ae968ada2f0068bf28d9",
+    "0xa5f8011450e9120d8fe13684ed00671c511b27fc928cf9573029e9f1d8d88edf",
+    "0xab6315f17e2a85a34993274b0d1524f268f783ac97137963bf2a71521a492c99",
+    "0xb6ca518b448873f489bbab8ddb91df6c93e94683607cbbb452e2d2c6e23d5a42",
+    "0xc7fe92c4f8a31e151335d792cad06faa5a623d3d5d3f3a864bf8e30cad043fab",
+    "0xcde5e5aba757635c12117a60458877c6f9eb04f73b286e594632b0d28bad6556",
+    "0xd7a5ddb93b5ed38e2ef050fcb88b0ed9311cc691f6028bea4cf9d313ddd3bc50"
+  ],
+  "root": "0xbaca00ac411fef9db9c5c0dae7b66bc970bc506d46cda6556dd9989a9f3c6bd9",
+  "ruleVersion": "veil-demo-deployer-generated-v1",
+  "demo": true,
+  "inputHash": null,
+  "dataHash": "0xfc9981bbb15e661c4a9014ce8d97fd1c8d853a61459db960bd22e72a4f5d7cbd",
+  "data_hash": "0xfc9981bbb15e661c4a9014ce8d97fd1c8d853a61459db960bd22e72a4f5d7cbd",
+  "dataHashDefinition": "veil-datahash-v1: keccak256(canonical JSON {epochId,leafCount,leaves(sorted,0x-lowercase),ruleVersion}; sort_keys, separators=(',',':'), utf-8)",
+  "note": "demo leaves are deployer-generated testnet activity, not snapshot-qualified holders; dataHash uses the unified veil-datahash-v1 definition (same as tools/build_epoch.py), recompute with tools/verify_datahash.py"
+}

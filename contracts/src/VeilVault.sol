@@ -26,6 +26,13 @@ interface IVeilLauncherRoles {
 ///         epochs. Accounting is balance-delta based.
 contract VeilVault {
     uint256 public constant MIN_LEAVES = 16;
+    // BUG-HUNT-11A: bound declared leafCount (proof depth <= 16). An
+    // unbounded leafCount lets a compromised operator reserve the full
+    // 25% epoch cap behind a root with a handful of real leaves
+    // (root-extension: fold a 16-leaf root upward, declare 2^k leaves),
+    // locking the reserve for the whole claim window at ~zero payout.
+    // Larger holder sets split across epochs at the same denomination.
+    uint256 public constant MAX_LEAVES = 65536;
     uint256 public constant MAX_EPOCH_BPS = 2500; // single epoch <= 25% of unallocated
     uint256 public constant MAX_WINDOW_BPS = 5000; // rolling 7d <= 50% of window base
     uint256 public constant WINDOW = 7 days;
@@ -99,6 +106,8 @@ contract VeilVault {
     error InvalidEpochParams();
     error AnonymitySetTooSmall(uint256 leafCount);
     error NonStandardDenomination(uint256 denomination);
+    error DenominationTooSmall(uint256 denomination, uint256 minimum);
+    error TooManyLeaves(uint256 leafCount);
     error EpochTooLarge(uint256 budget, uint256 cap);
     error WindowCapExceeded(uint256 spent, uint256 cap);
     error InsufficientUnallocated(uint256 need, uint256 have);
@@ -218,6 +227,24 @@ contract VeilVault {
         return d == 1 || d == 2 || d == 5;
     }
 
+    /// @notice BUG-HUNT-11A: denomination floor of 0.001 quote units.
+    ///         A 1-wei denomination is a standard tier, so without a floor
+    ///         an operator could open dust epochs whose claims are worth
+    ///         less than claim gas (nobody rationally claims), occupying
+    ///         the serialised challenge slot and pinning the rolling-window
+    ///         base at a low balance (see _rollingWindow). The floor is
+    ///         deliberately tiny: it kills pure-grief dust, it does not
+    ///         price the reward (denomination vs sybil cost / gas is an
+    ///         operator policy choice, disclosed in the README).
+    function minDenomination() public view returns (uint256) {
+        if (quoteToken == address(0)) return 1e15; // 0.001 BNB (18 decimals)
+        try IERC20(quoteToken).decimals() returns (uint8 d) {
+            return d >= 3 ? 10 ** uint256(d - 3) : 1;
+        } catch {
+            return 1; // nonstandard quote without decimals(): raw units
+        }
+    }
+
     /// @notice Open an epoch. Operator only (guardian vetoes, never opens).
     ///         Leaves = leafOf(epochId, ephemeral); dataHash pins the published
     ///         sorted leaf list + snapshot block + rule version off-chain.
@@ -233,7 +260,10 @@ contract VeilVault {
         if (block.timestamp < challengeUntil) revert EpochInChallenge(epochCount, challengeUntil);
         if (root == bytes32(0) || dataHash == bytes32(0)) revert InvalidEpochParams();
         if (leafCount < MIN_LEAVES) revert AnonymitySetTooSmall(leafCount);
+        if (leafCount > MAX_LEAVES) revert TooManyLeaves(leafCount);
         if (!isStandardDenomination(denomination)) revert NonStandardDenomination(denomination);
+        uint256 minDenom = minDenomination();
+        if (denomination < minDenom) revert DenominationTooSmall(denomination, minDenom);
         _sync();
         uint256 budget = denomination * leafCount;
         uint256 cap = unallocated * MAX_EPOCH_BPS / 10000;
@@ -278,9 +308,18 @@ contract VeilVault {
             uint256 openedAt = e.claimStart - CHALLENGE_PERIOD;
             if (block.timestamp >= openedAt + WINDOW) break;
             if (epochVetoed[id]) continue;
-            spent += e.denomination * e.leafCount;
+            uint256 epochBudget = e.denomination * e.leafCount;
+            spent += epochBudget;
             uint256 b = epochWindowBase[id];
-            if (b != 0 && (minBase == 0 || b < minBase)) minBase = b;
+            // BUG-HUNT-11A: only material epochs pin the rolling base.
+            // A dust epoch opened at a low balance otherwise pins
+            // minBase for 7 days, so a later legitimate revenue spike
+            // cannot fund a normal epoch (cap = 50% of the dust-era
+            // base) -- base-pinning grief at near-zero budget. Dust
+            // budgets still count in `spent`; they just do not set the
+            // base. Material = budget >= 1% of its recorded base; the
+            // anti-donation property for real epochs is unchanged.
+            if (b != 0 && epochBudget * 100 >= b && (minBase == 0 || b < minBase)) minBase = b;
         }
     }
 
@@ -342,6 +381,11 @@ contract VeilVault {
         if (msg.sender != guardian) revert NotGuardian();
         Epoch storage e = epochs[epochId];
         if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
+        // BUG-HUNT-11B: in-challenge the brake is vetoEpoch (quota restore
+        // + 12h cooldown); emergency-close there silently burned the
+        // rolling-window quota for 7 days and left challengeUntil at the
+        // original claimStart. Match the documented state machine.
+        if (block.timestamp < e.claimStart) revert EpochInChallenge(epochId, e.claimStart);
         _syncBestEffort();
         e.closed = true;
         uint256 returned = e.denomination * (e.leafCount - e.claimedCount);
@@ -403,13 +447,13 @@ contract VeilVault {
         // factory links the claim and strands funds.
         if (
             stealthRecipient == ephemeral || stealthRecipient == operator || stealthRecipient == guardian
-                || stealthRecipient == pendingGuardian || _isSeparatedParty(stealthRecipient)
+                || _isActivePendingGuardian(stealthRecipient) || _isSeparatedParty(stealthRecipient)
                 || stealthRecipient < address(0x100) // precompiles/system: native call succeeds, funds vanish
         ) revert StealthNotFresh();
         // An ephemeral that IS a known role/token address names that party in
         // claim calldata with certainty (builder laziness or key recycling).
         if (
-            ephemeral == operator || ephemeral == guardian || ephemeral == pendingGuardian
+            ephemeral == operator || ephemeral == guardian || _isActivePendingGuardian(ephemeral)
                 || _isSeparatedParty(ephemeral)
         ) revert StealthNotFresh();
         if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
@@ -497,13 +541,26 @@ contract VeilVault {
         return false;
     }
 
+    /// @dev BUG-HUNT-11B: an expired guardian proposal is dead; it must not
+    ///      keep blocking claims/rotations to that address forever.
+    ///      Re-proposing it after it was used as stealth/ephemeral is
+    ///      rejected in rotateGuardian/rotateOperator, so expiry cannot
+    ///      launder a claim link into a role.
+    function _isActivePendingGuardian(address a) internal view returns (bool) {
+        return pendingGuardian != address(0) && a == pendingGuardian
+            && block.timestamp <= pendingGuardianExpiry;
+    }
+
     function rotateOperator(address newOperator) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (
             newOperator == guardian || newOperator == operator || _isSeparatedParty(newOperator)
                 // BUG-HUNT-7: rotating operator onto the pending guardian would
                 // let acceptGuardian() collapse operator==guardian afterwards.
-                || (pendingGuardian != address(0) && newOperator == pendingGuardian)
+                || _isActivePendingGuardian(newOperator)
+                // BUG-HUNT-11B: a public role on a used stealth/ephemeral
+                // retroactively links that claim to the role holder.
+                || stealthClaimed[newOperator] || ephemeralClaimed[newOperator]
         ) {
             revert InvalidEpochParams();
         }
@@ -523,7 +580,10 @@ contract VeilVault {
     ///         accept proves the new guardian controls its key and is alive.
     function rotateGuardian(address newGuardian) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
-        if (newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)) {
+        if (
+            newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)
+                || stealthClaimed[newGuardian] || ephemeralClaimed[newGuardian] // BUG-HUNT-11B
+        ) {
             revert InvalidEpochParams();
         }
         pendingGuardian = newGuardian;
@@ -546,7 +606,10 @@ contract VeilVault {
         if (block.timestamp > pendingGuardianExpiry) revert InvalidEpochParams();
         // Recheck at accept time: roles may have rotated since the proposal
         // (BUG-HUNT-7 operator==guardian collapse via pending guardian).
-        if (pendingGuardian == operator || _isSeparatedParty(pendingGuardian)) {
+        if (
+            pendingGuardian == operator || _isSeparatedParty(pendingGuardian)
+                || stealthClaimed[pendingGuardian] || ephemeralClaimed[pendingGuardian] // BUG-HUNT-11B
+        ) {
             revert InvalidEpochParams();
         }
         emit GuardianRotated(guardian, pendingGuardian);
@@ -610,7 +673,7 @@ contract VeilVault {
         m = _simple("openEpoch", "Operator: publish eligibility root + leaf-list dataHash, fix standard denomination.", true, 4);
         m.inputs[0] = FieldDescriptor("root", "bytes32", "Merkle root", 0);
         m.inputs[1] = FieldDescriptor("dataHash", "bytes32", "Published leaf list hash", 0);
-        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units; fee-on-transfer quote fees are borne by the recipient; if the quote issuer pauses/freezes the vault the claim window does not extend", quoteDecimals);
+        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units, minimum 0.001 quote units, leafCount 16..65536; fee-on-transfer quote fees are borne by the recipient; if the quote issuer pauses/freezes the vault the claim window does not extend", quoteDecimals);
         m.inputs[3] = FieldDescriptor("leafCount", "uint256", "Eligible leaves (>=16)", 0);
         m.outputs = new FieldDescriptor[](1);
         m.outputs[0] = FieldDescriptor("epochId", "uint256", "New epoch id", 0);

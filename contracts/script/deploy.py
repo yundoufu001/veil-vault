@@ -1,13 +1,16 @@
 """VeilVault BNB Testnet (chain 97) end-to-end deployment.
 
-Runs on the PC only. Reads the testnet-only wallet key from
-../secrets/testnet-wallet.txt (never printed, never leaves the PC),
+Reads the testnet-only wallet key from
+contracts/secrets/testnet-wallet.txt (never printed; keep it local),
 deploys the factories, creates a Launcher through the real Portal,
 launches with a MockUSD quote, trades to generate tax, dispatches it
 into VeilVault and opens an epoch. It does not claim: the stealth claim
 is a separate step after the 1-day challenge period.
 
-Requires >= 0.01 tBNB for gas + the 0.005 salt-lock fee.
+Preflight requires >= 20M gas at current gas price (0.1 gwei floor)
++ the 0.005 tBNB salt-lock fee. GUARDIAN below is Flap's guardian
+address: a reproduction deployment gives upgrade/veto power to that
+address, not to the deployer — edit it first if that is not intended.
 Direct connection only: proxy env vars are stripped below.
 """
 import json
@@ -29,8 +32,8 @@ PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000"
 GUARDIAN = "0x00004d58290854c5E9880F4b5B1993c6Ad8b0000"
 MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
 V2_ROUTER = "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
-# Committed salt was consumed by an earlier (v5) deployment; v6 used a fresh mined salt (veil-v6- prefix); a rerun must mine a
-# fresh one (script/mine_salt.py) and pass it via VEIL_SALT.
+# Committed salt was consumed by an earlier deployment; a rerun must mine a
+# fresh one (script/mine_salt.py) and pass it via VEIL_SALT (hex, no 0x).
 SALT = bytes.fromhex(os.environ.get(
     "VEIL_SALT", "775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c"))
 TARGET = 1600 * 10**18  # half pools (800 MockUSD clears $750 floor), half contributor buy

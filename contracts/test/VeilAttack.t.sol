@@ -24,6 +24,7 @@ interface AtkVm {
     function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
     function addr(uint256) external returns (address);
     function etch(address, bytes calldata) external;
+    function store(address, bytes32, bytes32) external;
 }
 AtkVm constant avm = AtkVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
@@ -1422,5 +1423,270 @@ contract VeilAttackTest {
         for (uint256 i = 0; i < 13; ++i) {
             require(vault.vaultUISchema().methods[i].approvals.length == 0, "no approvals anywhere");
         }
+    }
+
+    // ---- BUG-HUNT-11B: time / state-machine / boundary slice ----
+    function test_atk11_emergencyCloseOnlyAfterChallenge() public {
+        (VeilVault vault, uint256 epochId,,,) = _fundedEpoch(keccak256("emerg11"), 20 ether, 0.2 ether);
+        (,,,,, uint256 claimStart,,) = vault.epochs(epochId);
+        // Spec says emergency brake is after the challenge period; veto is
+        // the in-challenge path (quota restore + 12h cooldown). Emergency
+        // in-challenge must revert, not silently burn rolling quota.
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.emergencyCloseEpoch(epochId);
+        avm.warp(claimStart); // exactly claimStart: veto closed, emergency open
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.vetoEpoch(epochId);
+        avm.prank(guardian);
+        vault.emergencyCloseEpoch(epochId);
+        require(vault.unallocated() == 20 ether, "reserve returned at claimStart");
+    }
+
+    function test_atk11_launchAfterSaleDeadlineBlocked() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("launch11"), 10 ether)))));
+        avm.prank(alice);
+        launcher.contribute{value: 1 ether}();
+        avm.warp(launcher.saleDeadline()); // exactly deadline: sale closed
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.contribute{value: 1 ether}();
+        avm.prank(creator);
+        avm.expectRevert();
+        launcher.cancel();
+        // Defensive state: raised==target is unreachable today (the
+        // completing contribution launches atomically), but if it ever
+        // persisted past the deadline, launch() must not deny refunds.
+        avm.store(address(launcher), bytes32(uint256(14)), bytes32(uint256(10 ether))); // raised slot
+        avm.expectRevert();
+        launcher.launch();
+        uint256 before = alice.balance;
+        avm.prank(alice);
+        launcher.refund();
+        require(alice.balance == before + 1 ether, "refund at deadline still works");
+    }
+
+    function test_atk11_rotateOntoUsedStealthOrEphemeralRejected() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("rotused11"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days);
+        address stealth = address(0x57EA11);
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        // Rotating a public role onto a used stealth/ephemeral retroactively
+        // links that claim to the role holder.
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateOperator(stealth);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateOperator(eph[0]);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(stealth);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(eph[0]);
+    }
+
+    function test_atk11_expiredPendingGuardianDoesNotBlockClaim() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("pend11"), 20 ether, 0.2 ether);
+        address pending = address(0x57EB11);
+        avm.prank(guardian);
+        vault.rotateGuardian(pending);
+        avm.warp(block.timestamp + 7 days + 1); // expired; epoch deadline is open+8d
+        avm.prank(pending);
+        avm.expectRevert();
+        vault.acceptGuardian();
+        // Expired proposal must not keep blocking claims to that address
+        // (re-proposal onto a used stealth is rejected separately).
+        vault.claim(epochId, eph[0], pending, proof, _sig(pks[0], vault, epochId, pending));
+        require(pending.balance == 0.2 ether, "claim to expired pending pays");
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(pending); // now a used stealth: cannot become guardian
+    }
+
+
+    function test_atk11_exactBoundaries() public {
+        // Pending-guardian accept at exactly expiry succeeds (all four).
+        (VeilLauncher launcher, VeilVault vault) = _launch(keccak256("exact11"), 3 ether);
+        address newG = address(0xC0DE11);
+        avm.prank(guardian); vault.rotateGuardian(newG);
+        avm.prank(guardian); launcher.rotateGuardian(newG);
+        avm.prank(guardian); launcherFactory.rotateGuardian(newG);
+        avm.prank(guardian); vaultFactory.rotateGuardian(newG);
+        avm.warp(block.timestamp + 7 days); // exactly expiry
+        avm.prank(newG); vault.acceptGuardian();
+        avm.prank(newG); launcher.acceptGuardian();
+        avm.prank(newG); launcherFactory.acceptGuardian();
+        avm.prank(newG); vaultFactory.acceptGuardian();
+        require(vault.guardian() == newG && launcher.guardian() == newG, "accept at expiry");
+        // Open next epoch at exactly challengeUntil; veto cooldown exact.
+        (bool ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "fund");
+        (bytes32 root1,,,) = _tree16(vault, 1, 0xB110, 0);
+        avm.prank(operator);
+        vault.openEpoch(root1, keccak256("l1"), 0.2 ether, 16);
+        avm.prank(newG);
+        vault.vetoEpoch(1);
+        avm.warp(block.timestamp + 12 hours - 1);
+        (bytes32 root2,,,) = _tree16(vault, 2, 0xB210, 0);
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(root2, keccak256("l2"), 0.2 ether, 16);
+        avm.warp(block.timestamp + 1); // exactly cooldown end
+        avm.prank(operator);
+        vault.openEpoch(root2, keccak256("l2"), 0.2 ether, 16);
+        avm.warp(vault.challengeUntil()); // exactly claimStart of epoch 2
+        (bytes32 root3,,,) = _tree16(vault, 3, 0xB310, 0);
+        avm.prank(operator);
+        vault.openEpoch(root3, keccak256("l3"), 0.2 ether, 16);
+    }
+
+    function test_atk11_rollingWindowExactAgeOut() public {
+        (, VeilVault vault) = _launch(keccak256("roll11"), 3 ether);
+        (bool ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "fund");
+        (bytes32 root1,,,) = _tree16(vault, 1, 0xB410, 0);
+        avm.prank(operator);
+        vault.openEpoch(root1, keccak256("r1"), 1 ether, 25); // budget 25
+        // Derive t0 from chain state: via_ir rematerialises a stored
+        // block.timestamp after warp, corrupting later arithmetic.
+        (,,,,, uint256 cs1,,) = vault.epochs(1);
+        uint256 t0 = cs1 - 1 days;
+        avm.warp(t0 + 1 days);
+        (bytes32 root2,,,) = _tree16(vault, 2, 0xB510, 0);
+        avm.prank(operator);
+        vault.openEpoch(root2, keccak256("r2"), 1 ether, 16); // budget 16, spent 41 > cap 37.5 next
+        (bytes32 root3,,,) = _tree16(vault, 3, 0xB610, 0);
+        avm.warp(t0 + 7 days - 1);
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(root3, keccak256("r3"), 0.5 ether, 28);
+        avm.warp(t0 + 7 days); // epoch1 exactly aged out
+        avm.prank(operator);
+        vault.openEpoch(root3, keccak256("r3"), 0.5 ether, 28); // 16+14 <= 37.5
+        require(vault.windowSpent() == 30 ether, "exact age-out spent");
+    }
+
+    function test_atk11_manyVetoCyclesGasBounded() public {
+        (, VeilVault vault) = _launch(keccak256("vetocyc11"), 3 ether);
+        (bool ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "fund");
+        for (uint256 i = 1; i <= 14; ++i) {
+            (bytes32 root,,,) = _tree16(vault, i, 0xB700 + i * 0x100, 0);
+            avm.prank(operator);
+            vault.openEpoch(root, keccak256("vc"), 0.2 ether, 16);
+            avm.prank(guardian);
+            vault.vetoEpoch(i);
+            avm.warp(vault.challengeUntil()); // exactly cooldown end
+        }
+        require(vault.epochCount() == 14, "14 veto cycles in 7 days");
+        (bytes32 root15,,,) = _tree16(vault, 15, 0xC700, 0);
+        uint256 g = gasleft();
+        avm.prank(operator);
+        vault.openEpoch(root15, keccak256("vc15"), 0.2 ether, 16);
+        require(g - gasleft() < 400_000, "openEpoch gas bounded after many epochs");
+        require(vault.windowSpent() == 3.2 ether, "vetoed budgets excluded");
+    }
+
+    // ---- BUG-HUNT-11A (economic): dust denomination floor ----
+    // Pre-fix a 1-wei denomination (a standard tier) opened an epoch whose
+    // claims are worth less than claim gas: pure challenge-slot grief.
+    function test_atk11_dustDenominationRejected() public {
+        (, VeilVault vault) = _launch(keccak256("atk11dust"), 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        require(vault.minDenomination() == 1e15, "0.001 BNB floor");
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1, 16);
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 5e14, 16);
+        // Exactly at the floor opens (budget 0.016 ether).
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1e15, 16);
+        require(vault.epochCount() == 1, "floor epoch opened");
+    }
+
+    // ---- BUG-HUNT-11A: dust epoch must not pin the rolling base ----
+    // Pre-fix: dust epoch at base 20 pinned minBase for 7 days; after a
+    // 100 ether revenue spike the next epoch still hit cap 50%*20=10.
+    function test_atk11_dustEpochDoesNotPinRollingBase() public {
+        (, VeilVault vault) = _launch(keccak256("atk11pin"), 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1e15, 16); // budget 0.016, 0.08% of base
+        avm.warp(block.timestamp + 1 days + 1);
+        (ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "revenue spike");
+        // Budget 25 (denom 1 x 25 leaves): epoch cap 25% of 119.984 = 29.996
+        // passes; rolling cap must use current base ~120, not dust base 20.
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(3)), bytes32(uint256(4)), 1 ether, 25);
+        require(vault.epochCount() == 2, "material epoch after spike opened");
+    }
+
+    // ---- BUG-HUNT-11A: declared leafCount bounded ----
+    function test_atk11_leafCountBounded() public {
+        (, VeilVault vault) = _launch(keccak256("atk11leaves"), 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1e15, 65537);
+        require(vault.MAX_LEAVES() == 65536, "max leaves");
+    }
+
+    // ---- BUG-HUNT-11A documented bound: root-extension fake leaves ----
+    // One real leaf folded upward declares 16 leaves: the operator can
+    // claim exactly one denomination; the other 15 stay locked until
+    // close/emergency-close. Payout is bounded, lockup is the cost, and
+    // MAX_LEAVES + guardian leaf-list review bound the lockup scale.
+    function test_atk11_rootExtensionPayoutBounded_documented() public {
+        (, VeilVault vault) = _launch(keccak256("atk11ext"), 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        uint256 pk = 0xE5711;
+        address eph = avm.addr(pk);
+        bytes32 node = vault.leafOf(1, eph);
+        bytes32[] memory proof = new bytes32[](4);
+        for (uint256 i = 0; i < 4; ++i) {
+            proof[i] = bytes32(uint256(0xF00D + i));
+            node = _pair(node, proof[i]);
+        }
+        avm.prank(operator);
+        uint256 epochId = vault.openEpoch(node, keccak256("list"), 0.2 ether, 16);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA30);
+        vault.claim(epochId, eph, stealth, proof, _sig(pk, vault, epochId, stealth));
+        require(stealth.balance == 0.2 ether, "one denomination only");
+        require(vault.unallocated() == 20 ether - 3.2 ether, "15/16 reserve locked");
+        avm.prank(guardian);
+        vault.emergencyCloseEpoch(epochId);
+        require(vault.unallocated() == 20 ether - 0.2 ether, "guardian unlocks reserve");
+    }
+
+    // ---- BUG-HUNT-11A documented: caps are % of current balance ----
+    // A donation before the first epoch of a window raises both caps:
+    // pool 16 + donate 48 -> one epoch budget 16 = 100% of the original
+    // pool. Net-profitable only over multiple windows (donated funds stay
+    // locked except via capped epochs) or if the donation was someone
+    // else's mistaken transfer. Disclosed in README economic limits.
+    function test_atk11_donationFirstWindowCapIsCurrentBalance_documented() public {
+        (, VeilVault vault) = _launch(keccak256("atk11donate"), 3 ether);
+        (bool ok,) = address(vault).call{value: 16 ether}("");
+        require(ok, "fund");
+        (ok,) = address(vault).call{value: 48 ether}("");
+        require(ok, "donate");
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1 ether, 16);
+        require(vault.unallocated() == 48 ether, "budget 16 reserved from inflated pool");
     }
 }

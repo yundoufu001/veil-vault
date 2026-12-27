@@ -56,6 +56,13 @@ def main():
         sys.exit(f"BLOCKED: challenge period running until {claim_start}; refusing to burn gas")
     if now > deadline:
         sys.exit("BLOCKED: epoch deadline passed")
+    # BUG-HUNT-11B: simulation success near the deadline does not guarantee
+    # inclusion before it; a claim landing after deadline reverts and burns
+    # gas. Require a margin unless explicitly forced.
+    if not dry and deadline - now < 180 and "--force-near-deadline" not in sys.argv:
+        sys.exit(f"BLOCKED: only {deadline - now}s to deadline; inclusion may "
+                 "land after it (revert + gas burn). Pass --force-near-deadline "
+                 "to accept that risk.")
 
     ephemerals = [Account.from_key(e["key"]) for e in
                   json.load(open(os.path.join(BASE, "secrets", "ephemeral-keys.json")))]
@@ -145,8 +152,12 @@ def main():
 
     text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
     relay = Account.from_key(re.search(r"Private key:\s*(0x[0-9a-fA-F]{64})", text).group(1))
+    # BUG-HUNT-11B: estimate instead of a fixed 500k (proof depth / quote
+    # token cost vary); cap the estimate so a lying RPC cannot inflate it.
+    est = vault.functions.claim(*args).estimate_gas({"from": relay.address})
+    gas = min(max(int(est * 1.2), 100_000), 2_000_000)
     tx = vault.functions.claim(*args).build_transaction({
-        "from": relay.address, "gas": 500_000,
+        "from": relay.address, "gas": gas,
         "nonce": w3.eth.get_transaction_count(relay.address),
         "chainId": 97, "gasPrice": min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)})  # BUG-HUNT-10: cap RPC-quoted gasPrice
     h = w3.eth.send_raw_transaction(relay.sign_transaction(tx).raw_transaction)

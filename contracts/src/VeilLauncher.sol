@@ -201,7 +201,13 @@ contract VeilLauncher {
     /// @notice Independent launch retry once the target is met.
     function launch() external nonReentrant {
         if (launching) revert LaunchInProgress();
-        if (launched || cancelled || raised != targetRaise) revert SaleClosed();
+        // BUG-HUNT-11B: after the sale deadline refunds are open; a launch
+        // then would deny them. raised==target normally launches atomically
+        // in the completing contribution, so this only fences a persisted
+        // or upgraded state.
+        if (launched || cancelled || raised != targetRaise || block.timestamp >= saleDeadline) {
+            revert SaleClosed();
+        }
         _launch();
     }
 

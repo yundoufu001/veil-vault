@@ -11,7 +11,7 @@
 // as verified. A chain mismatch renders a red warning; this component is
 // read-only, so there is no claim/contribute button here to disable.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xb5c8393554C8C557BFF96758E318117a09B9F091";
+const EXPECTED_FACTORY_ADDRESS = "0x906F43dD410eB4337fD921aD2FC90943225B6814";
 
 type LauncherProps = {
   context: Readonly<{
