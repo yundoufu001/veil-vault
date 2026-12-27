@@ -48,7 +48,11 @@ contract VeilLauncher {
     uint256 public targetRaise;
     uint256 public saleDeadline;
     uint256 public claimWindow;
-    bool public initialized;
+    bool internal _initialized;
+    /// @dev Payable view: the beacon proxy verifies initialization via
+    ///      delegatecall inside its payable constructor, and delegatecall
+    ///      inherits msg.value, which a non-payable getter would reject.
+    function initialized() external payable returns (bool) { return _initialized; }
 
     string public name;
     string public symbol;
@@ -65,13 +69,19 @@ contract VeilLauncher {
     address public token;
     address public pool;
     uint256 private _reentrancyStatus; // 0/1 mutex (BUG-C1)
-    uint256[49] private __gap; // append-only storage discipline
+    // BUG-HUNT-9: launcher guardian (cancel authority) two-step rotation.
+    address public pendingGuardian;
+    uint256 public pendingGuardianExpiry;
+    uint256[47] private __gap; // append-only storage discipline
 
     event Contributed(address indexed account, uint256 amount, uint256 raisedAfter);
     event Launched(address indexed token, address indexed pool, uint256 boughtTokens);
     event Refunded(address indexed account, uint256 amount);
     event Cancelled(address indexed by);
     event ContributorClaimed(address indexed account, uint256 amount);
+    event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
+    event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
+    event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
 
     error InvalidConfig();
     error SaleClosed();
@@ -98,13 +108,13 @@ contract VeilLauncher {
     }
 
     constructor() {
-        initialized = true; // disable initializers on implementation
+        _initialized = true; // disable initializers on implementation
     }
 
     /// @dev msg.value must be exactly the Portal salt-lock fee, forwarded by the
     ///      factory; the Launcher (proxy) pays it so the lock records against it.
     function initialize(address hub_, address creator_, address guardian_, address vaultFactory_, VeilConfig memory c) external payable {
-        if (initialized) revert AlreadyInitialized();
+        if (_initialized) revert AlreadyInitialized();
         if (hub_ == address(0) || creator_ == address(0) || guardian_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
         // Role separation: creator == guardian collapses cancel+veto+upgrade
         // into one party; operator as hub/factory/launcher can never open epochs.
@@ -119,7 +129,7 @@ contract VeilLauncher {
         if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
         bytes32 salt = _parseSalt(c.saltHex);
-        initialized = true;
+        _initialized = true;
         hub = hub_;
         creator = creator_;
         guardian = guardian_;
@@ -301,6 +311,9 @@ contract VeilLauncher {
         }
         (address token_, address pool_) = IPortal(hub).launchTaxTokenV2{value: launchValue}(p, dist, buy);
         launching = false;
+        // BUG-HUNT-9: no residual allowance to the Portal after launch
+        // (classic leftover-approve drain surface if it spent < target).
+        if (quoteToken != address(0)) _safeApprove(quoteToken, hub, 0);
         token = token_;
         pool = pool_;
         boughtTokens = IERC20(token_).balanceOf(address(this));
@@ -335,6 +348,36 @@ contract VeilLauncher {
             }))
         });
         fees[1] = FeeConfig({feeType: FeeSlotType.DEFLATION, bps: 10000 - VAULT_SLOT_BPS, configData: ""});
+    }
+
+    function rotateGuardian(address newGuardian) external nonReentrant {
+        if (msg.sender != guardian) revert NotCreatorOrGuardian();
+        if (
+            newGuardian == address(0) || newGuardian == guardian || newGuardian == creator
+                || newGuardian == operator || newGuardian == hub || newGuardian == vaultFactory
+                || newGuardian == address(this) || (quoteToken != address(0) && newGuardian == quoteToken)
+        ) revert InvalidConfig();
+        pendingGuardian = newGuardian;
+        pendingGuardianExpiry = block.timestamp + 7 days;
+        emit GuardianRotationProposed(guardian, newGuardian);
+    }
+
+    function cancelGuardianRotation() external nonReentrant {
+        if (msg.sender != guardian) revert NotCreatorOrGuardian();
+        if (pendingGuardian == address(0)) revert InvalidConfig();
+        emit GuardianRotationCancelled(guardian, pendingGuardian);
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
+    }
+
+    function acceptGuardian() external nonReentrant {
+        if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotCreatorOrGuardian();
+        if (block.timestamp > pendingGuardianExpiry) revert InvalidConfig();
+        if (pendingGuardian == creator || pendingGuardian == operator) revert InvalidConfig();
+        emit GuardianRotated(guardian, pendingGuardian);
+        guardian = pendingGuardian;
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
     }
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilLauncher"); }

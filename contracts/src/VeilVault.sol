@@ -3,6 +3,12 @@ pragma solidity ^0.8.26;
 
 import {VaultUISchema, VaultMethodSchema, FieldDescriptor, ApproveAction, Str, IERC20} from "./FlapTypes.sol";
 
+interface IVeilLauncherRoles {
+    function creator() external view returns (address);
+    function hub() external view returns (address);
+    function vaultFactory() external view returns (address);
+}
+
 /// @title VeilVault
 /// @notice Privacy-preserving rewards vault for a Flap Pool Launch tax token.
 ///         90% of tax revenue routes here (10% burned); the operator opens
@@ -31,7 +37,11 @@ contract VeilVault {
     address public operator;
     address public guardian;
     uint256 public claimWindow;
-    bool public initialized;
+    bool internal _initialized;
+    /// @dev Payable view: the beacon proxy verifies initialization via
+    ///      delegatecall inside its payable constructor, and delegatecall
+    ///      inherits msg.value, which a non-payable getter would reject.
+    function initialized() external payable returns (bool) { return _initialized; }
 
     uint256 public accounted;
     uint256 public unallocated;
@@ -63,7 +73,13 @@ contract VeilVault {
     mapping(address stealth => bool used) public stealthClaimed;
     uint256 public challengeUntil;
     address public pendingGuardian; // BUG-HUNT-6: two-step guardian rotation
-    uint256[49] private __gap; // append-only storage discipline
+    // BUG-HUNT-9 (external-case round): exact rolling-window accounting,
+    // veto marking, pending-guardian expiry. Appended; upgraded proxies
+    // read 0 for pre-upgrade epochs (treated as non-vetoed, base skipped).
+    mapping(uint256 epochId => bool vetoed) public epochVetoed;
+    mapping(uint256 epochId => uint256 base) public epochWindowBase;
+    uint256 public pendingGuardianExpiry;
+    uint256[46] private __gap; // append-only storage discipline
 
     event RevenueSynced(uint256 delta, uint256 unallocated);
     event EpochOpened(uint256 indexed epochId, bytes32 root, bytes32 dataHash, uint256 denomination, uint256 leafCount, uint256 claimStart, uint256 deadline);
@@ -73,6 +89,8 @@ contract VeilVault {
     event OperatorRotated(address indexed oldOperator, address indexed newOperator);
     event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
     event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
+    event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
+    event EpochEmergencyClosed(uint256 indexed epochId, uint256 returnedToUnallocated);
 
     error NotOperator();
     error NotGuardian();
@@ -107,11 +125,11 @@ contract VeilVault {
     /// @dev Implementation constructor disables initializers on itself;
     ///      beacon proxies initialize their own storage once.
     constructor() {
-        initialized = true;
+        _initialized = true;
     }
 
     function initialize(address taxToken_, address quoteToken_, address launcher_, address operator_, address guardian_, uint256 claimWindow_) external {
-        if (initialized) revert AlreadyInitialized();
+        if (_initialized) revert AlreadyInitialized();
         if (taxToken_ == address(0) || launcher_ == address(0) || operator_ == address(0) || guardian_ == address(0)) revert ZeroAddress();
         // Veto check must be a different party, and no role may be a contract
         // in this system that cannot act: guardian == launcher/vault means
@@ -123,8 +141,11 @@ contract VeilVault {
                 || operator_ == taxToken_ || operator_ == quoteToken_
                 || guardian_ == taxToken_ || guardian_ == quoteToken_
         ) revert InvalidEpochParams();
-        if (claimWindow_ < 1 days || claimWindow_ > 90 days) revert InvalidEpochParams();
-        initialized = true;
+        // BUG-HUNT-9: 1-day claim windows let an operator time an epoch so
+        // rights expire during an outage/freeze (deadline never pauses);
+        // 7 days is the floor.
+        if (claimWindow_ < 7 days || claimWindow_ > 90 days) revert InvalidEpochParams();
+        _initialized = true;
         taxToken = taxToken_;
         quoteToken = quoteToken_;
         launcher = launcher_;
@@ -196,21 +217,50 @@ contract VeilVault {
         uint256 budget = denomination * leafCount;
         uint256 cap = unallocated * MAX_EPOCH_BPS / 10000;
         if (budget > cap) revert EpochTooLarge(budget, cap);
-        if (windowStart == 0 || block.timestamp >= windowStart + WINDOW) {
-            windowStart = block.timestamp;
-            windowBase = unallocated;
-            windowSpent = 0;
-        }
-        uint256 windowCap = windowBase * MAX_WINDOW_BPS / 10000;
-        if (windowSpent + budget > windowCap) revert WindowCapExceeded(windowSpent + budget, windowCap);
-        windowSpent += budget;
+        // BUG-HUNT-9: exact rolling window, not a fixed window. A fixed
+        // 7-day counter resets at the boundary, so budgets opened either
+        // side of the seam could reach ~75% of the pool inside one real
+        // 7-day span despite the advertised "50% rolling" cap (classic
+        // fixed-window boundary burst). Sum the budgets of non-vetoed
+        // epochs opened inside the last WINDOW; the cap base is the
+        // smallest pool base recorded by those epochs (and the current
+        // pool), so a mid-window donation/revenue spike cannot raise
+        // the cap, only age out with the epochs that pinned it.
+        (uint256 recentSpent, uint256 rollingBase) = _rollingWindow();
+        uint256 currentBase = unallocated + recentSpent;
+        if (rollingBase == 0 || currentBase < rollingBase) rollingBase = currentBase;
+        uint256 windowCap = rollingBase * MAX_WINDOW_BPS / 10000;
+        if (recentSpent + budget > windowCap) revert WindowCapExceeded(recentSpent + budget, windowCap);
+        windowStart = block.timestamp;
+        windowBase = rollingBase;
+        windowSpent = recentSpent + budget;
         unallocated -= budget;
         epochId = ++epochCount;
+        epochWindowBase[epochId] = currentBase;
         uint256 claimStart = block.timestamp + CHALLENGE_PERIOD;
         uint256 deadline = claimStart + claimWindow;
         epochs[epochId] = Epoch(root, dataHash, denomination, leafCount, 0, claimStart, deadline, false);
         challengeUntil = claimStart;
         emit EpochOpened(epochId, root, dataHash, denomination, leafCount, claimStart, deadline);
+    }
+
+    /// @dev Budgets of non-vetoed epochs opened within the last WINDOW and
+    ///      the smallest pool base they recorded (0 if none). Challenge
+    ///      serialisation bounds opens to >=12h apart, so at most ~15
+    ///      epochs can sit inside 7 days; scanning the last 32 is exact
+    ///      with margin and keeps openEpoch gas bounded forever.
+    function _rollingWindow() internal view returns (uint256 spent, uint256 minBase) {
+        uint256 n = epochCount;
+        uint256 floor_ = n > 32 ? n - 32 : 0;
+        for (uint256 id = n; id > floor_; --id) {
+            Epoch storage e = epochs[id];
+            uint256 openedAt = e.claimStart - CHALLENGE_PERIOD;
+            if (block.timestamp >= openedAt + WINDOW) break;
+            if (epochVetoed[id]) continue;
+            spent += e.denomination * e.leafCount;
+            uint256 b = epochWindowBase[id];
+            if (b != 0 && (minBase == 0 || b < minBase)) minBase = b;
+        }
     }
 
     /// @notice Guardian veto during the challenge period only; reserve returns.
@@ -225,6 +275,7 @@ contract VeilVault {
         if (block.timestamp >= e.claimStart) revert EpochStillOpen(epochId);
         _sync();
         e.closed = true;
+        epochVetoed[epochId] = true; // rolling window excludes vetoed budgets
         // Cooldown, not instant refill: open->veto->open loops would let a
         // compromised operator burn guardian gas/attention every block and
         // hide a rug epoch in the flood. 12h still allows a corrected epoch.
@@ -258,6 +309,28 @@ contract VeilVault {
         emit EpochClosed(epochId, returned);
     }
 
+    /// @notice Guardian emergency brake after the challenge period
+    ///         (BUG-HUNT-9): a bad root / compromised operator discovered
+    ///         mid-claim previously left beacon upgrade as the only brake.
+    ///         Unclaimed reserve returns to unallocated; paid claims stand;
+    ///         the budget still counts in the rolling window (no quota
+    ///         laundering via open->emergency-close cycles). Guardian is
+    ///         already the trust root (veto + upgrade), so this adds no
+    ///         new trust, only a bounded, auditable stop.
+    function emergencyCloseEpoch(uint256 epochId) external nonReentrant {
+        if (msg.sender != guardian) revert NotGuardian();
+        Epoch storage e = epochs[epochId];
+        if (e.root == bytes32(0) || e.closed) revert EpochNotOpen(epochId);
+        _sync();
+        e.closed = true;
+        uint256 returned = e.denomination * (e.leafCount - e.claimedCount);
+        uint256 absorbed = returned < reserveShortfall ? returned : reserveShortfall;
+        reserveShortfall -= absorbed;
+        returned -= absorbed;
+        unallocated += returned;
+        emit EpochEmergencyClosed(epochId, returned);
+    }
+
     function claimDigest(uint256 epochId, address stealthRecipient) public view returns (bytes32) {
         bytes32 inner = keccak256(abi.encode(address(this), block.chainid, epochId, stealthRecipient));
         return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", inner));
@@ -288,6 +361,13 @@ contract VeilVault {
         _sync();
         bytes32 nullifier = nullifierOf(epochId, ephemeral);
         if (nullifierUsed[nullifier]) revert NullifierUsed();
+        // BUG-HUNT-9: proof depth must match the declared leafCount
+        // (duplicate-last tree: depth = ceil(log2(leafCount))). A 1-leaf
+        // root declared as 16 (fake anonymity set) or a 100-leaf root
+        // declared as 16 (first-come race for a 16-share budget) now
+        // fails every claim in the challenge period's aftermath instead
+        // of paying the operator's leaves first.
+        if (proof.length != _proofDepth(e.leafCount)) revert InvalidProof();
         if (!_verifyProof(e.root, leafOf(epochId, ephemeral), proof)) revert InvalidProof();
         if (_recover(claimDigest(epochId, stealthRecipient), signature) != ephemeral) revert InvalidSignature();
         // One-time-use enforcement (privacy is the product): claim calldata
@@ -330,6 +410,14 @@ contract VeilVault {
         emit Claimed(epochId, stealthRecipient, e.denomination);
     }
 
+    function _proofDepth(uint256 leafCount) internal pure returns (uint256 depth) {
+        uint256 n = 1;
+        while (n < leafCount) {
+            n <<= 1;
+            ++depth;
+        }
+    }
+
     function _verifyProof(bytes32 root, bytes32 leaf, bytes32[] calldata proof) internal pure returns (bool) {
         bytes32 node = leaf;
         for (uint256 i = 0; i < proof.length; ++i) {
@@ -358,12 +446,29 @@ contract VeilVault {
     ///         already the trust root (veto + beacon upgrade), so this adds
     ///         no new trust; without it a lost operator key locks all tax
     ///         revenue forever (guardian cannot open epochs by design).
+    /// @dev BUG-HUNT-9: rotation blacklists must cover every party that
+    ///      cannot act or must stay separated (creator/hub/factories),
+    ///      not only the roles stored in this vault.
+    function _isSeparatedParty(address a) internal view returns (bool) {
+        if (
+            a == address(0) || a == launcher || a == address(this) || a == taxToken || a == quoteToken
+        ) return true;
+        try IVeilLauncherRoles(launcher).creator() returns (address c) {
+            if (a == c) return true;
+        } catch {}
+        try IVeilLauncherRoles(launcher).hub() returns (address h) {
+            if (a == h) return true;
+        } catch {}
+        try IVeilLauncherRoles(launcher).vaultFactory() returns (address f) {
+            if (a == f) return true;
+        } catch {}
+        return false;
+    }
+
     function rotateOperator(address newOperator) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (
-            newOperator == address(0) || newOperator == guardian || newOperator == launcher
-                || newOperator == operator || newOperator == address(this)
-                || newOperator == taxToken || newOperator == quoteToken
+            newOperator == guardian || newOperator == operator || _isSeparatedParty(newOperator)
                 // BUG-HUNT-7: rotating operator onto the pending guardian would
                 // let acceptGuardian() collapse operator==guardian afterwards.
                 || (pendingGuardian != address(0) && newOperator == pendingGuardian)
@@ -386,29 +491,36 @@ contract VeilVault {
     ///         accept proves the new guardian controls its key and is alive.
     function rotateGuardian(address newGuardian) external {
         if (msg.sender != guardian) revert NotGuardian();
-        if (
-            newGuardian == address(0) || newGuardian == operator || newGuardian == launcher
-                || newGuardian == guardian || newGuardian == address(this)
-                || newGuardian == taxToken || newGuardian == quoteToken
-        ) {
+        if (newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)) {
             revert InvalidEpochParams();
         }
         pendingGuardian = newGuardian;
+        // BUG-HUNT-9: proposals expire (Ronin un-revoked allowlist); a
+        // leaked pending key must not accept forever.
+        pendingGuardianExpiry = block.timestamp + 7 days;
         emit GuardianRotationProposed(guardian, newGuardian);
+    }
+
+    function cancelGuardianRotation() external {
+        if (msg.sender != guardian) revert NotGuardian();
+        if (pendingGuardian == address(0)) revert InvalidEpochParams();
+        emit GuardianRotationCancelled(guardian, pendingGuardian);
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
     }
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian();
+        if (block.timestamp > pendingGuardianExpiry) revert InvalidEpochParams();
         // Recheck at accept time: roles may have rotated since the proposal
         // (BUG-HUNT-7 operator==guardian collapse via pending guardian).
-        if (
-            pendingGuardian == operator || pendingGuardian == launcher
-                || pendingGuardian == address(this) || pendingGuardian == taxToken
-                || pendingGuardian == quoteToken
-        ) revert InvalidEpochParams();
+        if (pendingGuardian == operator || _isSeparatedParty(pendingGuardian)) {
+            revert InvalidEpochParams();
+        }
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
         pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
     }
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
@@ -448,7 +560,7 @@ contract VeilVault {
         schema.vaultType = "VeilVault";
         schema.description =
             "Privacy reward epochs: claim a uniform standard denomination to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.";
-        schema.methods = new VaultMethodSchema[](11);
+        schema.methods = new VaultMethodSchema[](13);
         VaultMethodSchema memory m;
         m.name = "claim"; m.description = "Claim one epoch denomination to a stealth recipient (relayer-friendly).";
         m.inputs = new FieldDescriptor[](5);
@@ -487,7 +599,11 @@ contract VeilVault {
         m = _simple("rotateGuardian", "Guardian: propose guardian rotation; pending guardian must accept.", true, 1);
         m.inputs[0] = FieldDescriptor("newGuardian", "address", "New guardian", 0);
         schema.methods[9] = m;
-        schema.methods[10] = _simple("acceptGuardian", "Pending guardian: accept rotation (two-step).", true, 0);
+        schema.methods[10] = _simple("acceptGuardian", "Pending guardian: accept rotation (two-step, 7-day expiry).", true, 0);
+        m = _simple("emergencyCloseEpoch", "Guardian: emergency-close an epoch; unclaimed reserve returns.", true, 1);
+        m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
+        schema.methods[11] = m;
+        schema.methods[12] = _simple("cancelGuardianRotation", "Guardian: cancel a pending guardian rotation.", true, 0);
     }
 
     function _simple(string memory name, string memory desc, bool write, uint256 nInputs)

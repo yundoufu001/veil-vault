@@ -22,4 +22,6 @@ export const vaultAbi = parseAbi([
   "function ephemeralClaimed(address ephemeral) view returns (bool)",
   "function stealthClaimed(address stealth) view returns (bool)",
   "function closeEpoch(uint256 epochId)",
+  "function emergencyCloseEpoch(uint256 epochId)",
+  "function cancelGuardianRotation()",
 ]);

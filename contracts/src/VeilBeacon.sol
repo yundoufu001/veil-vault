@@ -9,6 +9,8 @@ pragma solidity ^0.8.26;
 ///         merged on PC against the official src/flap files (see
 ///         LEARN-COMPLETE.md E1); this file does not import upstream code.
 interface IVeilKind { function veilKind() external pure returns (bytes32); }
+interface IVeilInitialized { function initialized() external view returns (bool); }
+interface IVeilProxyBeacon { function beacon() external view returns (address); }
 
 contract VeilBeacon {
     address public implementation;
@@ -21,6 +23,8 @@ contract VeilBeacon {
     error ZeroAddress();
     error NotContract();
     error KindMismatch();
+    error ImplNotDisabled();
+    error ImplIsProxy();
 
     constructor(address implementation_, address owner_, bytes32 expectedKind_) {
         if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
@@ -29,6 +33,7 @@ contract VeilBeacon {
         // reinterprets proxy storage and can open an initialize takeover
         // window; the beacon pins the implementation kind forever.
         if (IVeilKind(implementation_).veilKind() != expectedKind_) revert KindMismatch();
+        _requireDisabledImpl(implementation_);
         implementation = implementation_;
         owner = owner_;
         expectedKind = expectedKind_;
@@ -42,29 +47,61 @@ contract VeilBeacon {
         // call would no-op (claims "succeed" unpaid). Refuse it.
         if (newImplementation.code.length == 0) revert NotContract();
         if (IVeilKind(newImplementation).veilKind() != expectedKind) revert KindMismatch();
+        // BUG-HUNT-9: veilKind is forgeable and a live proxy forwards it,
+        // so pasting a proxy address as the new implementation passed
+        // every check and would delegatecall the fleet into recursion.
+        // Reject beacon/owner/self and anything exposing beacon()
+        // (a proxy), and require the implementation body itself to have
+        // initializers disabled (Wormhole/Parity uninitialized-impl).
+        if (newImplementation == address(this) || newImplementation == owner) revert ImplIsProxy();
+        try IVeilProxyBeacon(newImplementation).beacon() returns (address b) {
+            if (b != address(0)) revert ImplIsProxy();
+        } catch {}
+        _requireDisabledImpl(newImplementation);
         implementation = newImplementation;
         emit Upgraded(newImplementation);
+    }
+
+    function _requireDisabledImpl(address impl) internal view {
+        try IVeilInitialized(impl).initialized() returns (bool done) {
+            if (!done) revert ImplNotDisabled();
+        } catch {
+            revert ImplNotDisabled();
+        }
     }
 }
 
 contract VeilBeaconProxy {
     address public immutable beacon;
 
+    error EmptyInitData();
+    error InitNotApplied();
+    error ImplMissing();
+
     constructor(address beacon_, bytes memory initData) payable {
         beacon = beacon_;
-        if (initData.length > 0) {
-            address impl = VeilBeacon(beacon_).implementation();
-            (bool ok, bytes memory ret) = impl.delegatecall(initData);
-            if (!ok) {
-                assembly {
-                    revert(add(ret, 32), mload(ret))
-                }
+        // BUG-HUNT-9: an uninitialized proxy is an initialize-takeover
+        // window (Parity). Init is mandatory and verified in proxy
+        // storage, not merely "delegatecall did not revert".
+        if (initData.length == 0) revert EmptyInitData();
+        address impl = VeilBeacon(beacon_).implementation();
+        if (impl.code.length == 0) revert ImplMissing();
+        (bool ok, bytes memory ret) = impl.delegatecall(initData);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
             }
         }
+        (bool ok2, bytes memory ret2) =
+            impl.delegatecall(abi.encodeWithSelector(IVeilInitialized.initialized.selector));
+        if (!ok2 || ret2.length < 32 || !abi.decode(ret2, (bool))) revert InitNotApplied();
     }
 
     fallback() external payable {
         address impl = VeilBeacon(beacon).implementation();
+        // Delegatecall to a vanished implementation silently succeeds
+        // (claims "paid" unpaid); refuse instead.
+        if (impl.code.length == 0) revert ImplMissing();
         assembly {
             calldatacopy(0, 0, calldatasize())
             let ok := delegatecall(gas(), impl, 0, calldatasize(), 0, 0)
@@ -77,6 +114,7 @@ contract VeilBeaconProxy {
 
     receive() external payable {
         address impl = VeilBeacon(beacon).implementation();
+        if (impl.code.length == 0) revert ImplMissing();
         assembly {
             let ok := delegatecall(gas(), impl, 0, 0, 0, 0)
             if iszero(ok) { revert(0, 0) }

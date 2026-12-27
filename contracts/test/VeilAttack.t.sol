@@ -82,6 +82,9 @@ contract AtkHookERC20 is AtkERC20 {
 ///         (mode 1 = launch() again, mode 2 = cancel() as guardian).
 ///         Deliberately does NOT enforce salt uniqueness on launch, to test
 ///         the launcher's own guard rather than the Portal's.
+contract AtkGuardianReenterer {
+    function attackCancel(address launcher) external { VeilLauncher(payable(launcher)).cancel(); }
+}
 contract AtkPortal {
     uint256 public constant SALT_LOCK_FEE = 0.005 ether;
     mapping(address => LauncherRecord) public records;
@@ -91,6 +94,8 @@ contract AtkPortal {
     uint8 public reenterMode;
     bool public reentrySucceeded;
     bool public hookToken;
+    address public guardianHelper;
+    function setGuardianHelper(address g) external { guardianHelper = g; }
 
     function setReenterMode(uint8 m) external { reenterMode = m; }
     function setHookToken(bool h) external { hookToken = h; }
@@ -115,7 +120,7 @@ contract AtkPortal {
         if (reenterMode == 1 && launchCalls == 1) {
             try VeilLauncher(payable(msg.sender)).launch() { reentrySucceeded = true; } catch {}
         } else if (reenterMode == 2 && launchCalls == 1) {
-            try VeilLauncher(payable(msg.sender)).cancel() { reentrySucceeded = true; } catch {}
+            try AtkGuardianReenterer(guardianHelper).attackCancel(msg.sender) { reentrySucceeded = true; } catch {}
         }
         if (p.quoteToken != address(0)) {
             require(AtkERC20(p.quoteToken).transferFrom(msg.sender, address(this), p.poolQuote + p.creatorBuyQuote), "pull");
@@ -325,8 +330,11 @@ contract VeilAttackTest {
     function _evilSetup(uint8 mode) internal returns (AtkPortal p2, VeilLauncher launcher) {
         p2 = new AtkPortal();
         p2.setReenterMode(mode);
-        // Guardian = the portal itself, so its cancel() reentry is privileged.
-        (, VeilLauncherFactory lf2) = new AtkFactoryHelper().deploy(address(p2), address(p2));
+        // Guardian is a contract the portal calls back into, so cancel()
+        // reentry is privileged and must fail on the launching guard.
+        AtkGuardianReenterer g = new AtkGuardianReenterer();
+        p2.setGuardianHelper(address(g));
+        (, VeilLauncherFactory lf2) = new AtkFactoryHelper().deploy(address(p2), address(g));
         avm.prank(creator);
         launcher = VeilLauncher(payable(p2.newLauncher{value: 0.005 ether}(
             address(lf2), abi.encode(_config(keccak256(abi.encode("evil", mode)), 3 ether)))));
@@ -462,8 +470,12 @@ contract VeilAttackTest {
         uint256 epochId = vault.openEpoch(root, keccak256("list"), 0.2 ether, 16);
         avm.warp(block.timestamp + 1 days + 1);
         address stealth = address(0x57EA18);
-        vault.claim(epochId, eph, stealth, new bytes32[](0), _sig(pk, vault, epochId, stealth));
-        require(stealth.balance == 0.2 ether, "only one denomination extractable");
+        // BUG-HUNT-9: proof depth (0) != ceil(log2(16))=4, fake anonymity
+        // set now pays nobody; guardian emergency-closes in challenge aftermath.
+        bytes memory sig0 = _sig(pk, vault, epochId, stealth);
+        avm.expectRevert();
+        vault.claim(epochId, eph, stealth, new bytes32[](0), sig0);
+        require(stealth.balance == 0, "fake anonymity set pays nobody");
         // Nobody else can claim against this root.
         uint256 pk2 = 0x5011;
         bytes memory sig2 = _sig(pk2, vault, epochId, stealth);
@@ -472,7 +484,7 @@ contract VeilAttackTest {
         // Unclaimed reserve returns at close; operator gained no extra.
         avm.warp(block.timestamp + 7 days + 1);
         vault.closeEpoch(epochId);
-        require(vault.unallocated() == 20 ether - 0.2 ether, "reserve returned");
+        require(vault.unallocated() == 20 ether, "full reserve returned");
     }
 
     // ---- Defended: signature malleability / replay ----
@@ -1048,5 +1060,106 @@ contract VeilAttackTest {
         VeilVault vault = VeilVault(payable(portal.lastVault()));
         require(vault.vaultUISchema().methods[1].inputs[2].decimals == 6, "denomination decimals = quote decimals");
         require(launcherFactory.launcherDataSchema().fields[4].decimals == 0, "targetRaise raw units, no false 18");
+    }
+
+    // ---- BUG-HUNT-9: factory guardian rotation rotates upgrade authority ----
+    function test_atk9_factoryGuardianRotation() public {
+        address newG = address(0xC0DE09);
+        avm.prank(guardian);
+        vaultFactory.rotateGuardian(newG);
+        avm.prank(newG);
+        vaultFactory.acceptGuardian();
+        require(vaultFactory.guardian() == newG, "vault factory guardian rotated");
+        // Old guardian can no longer upgrade; new guardian can.
+        VeilVault impl = new VeilVault();
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.upgradeVaultImplementation(address(impl));
+        avm.prank(newG);
+        vaultFactory.upgradeVaultImplementation(address(impl));
+        // Launcher factory: expired proposal cannot accept; cancel works.
+        avm.prank(guardian);
+        launcherFactory.rotateGuardian(newG);
+        avm.warp(block.timestamp + 7 days + 1);
+        avm.prank(newG);
+        avm.expectRevert();
+        launcherFactory.acceptGuardian();
+        avm.prank(guardian);
+        launcherFactory.cancelGuardianRotation();
+        require(launcherFactory.pendingGuardian() == address(0), "proposal cancelled");
+    }
+
+    // ---- BUG-HUNT-9: proxy-as-implementation upgrade rejected ----
+    function test_atk9_proxyAsImplRejected() public {
+        (, VeilVault vault) = _launch(keccak256("proxyimpl"), 3 ether);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.upgradeVaultImplementation(address(vault));
+    }
+
+    // ---- BUG-HUNT-9: rolling window has no boundary burst ----
+    function test_atk9_rollingWindowBoundary() public {
+        (, VeilVault vault) = _launch(keccak256("rolling"), 3 ether);
+        (bool ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "fund");
+        // Day 0: budget 25 (25% epoch cap, 50% window cap of base 100).
+        (bytes32 root1,,,) = _tree16(vault, 1, 0xB001, 0);
+        avm.prank(operator);
+        vault.openEpoch(root1, keccak256("l1"), 1 ether, 25);
+        // Day 1: budget 25 more; rolling spent = 50 = cap.
+        avm.warp(block.timestamp + 1 days + 1);
+        (bytes32 root2,,,) = _tree16(vault, 2, 0xB101, 0);
+        avm.prank(operator);
+        vault.openEpoch(root2, keccak256("l2"), 1 ether, 16);
+        // Day 7+ (fixed window would have reset): day-1 budget (16) still
+        // inside the rolling 7 days; base = min(100, 59+16)=75, cap 37.5,
+        // so another 25 must revert (16+25 > 37.5).
+        avm.warp(block.timestamp + 6 days + 1);
+        (bytes32 root3,,,) = _tree16(vault, 3, 0xB201, 0);
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(root3, keccak256("l3"), 1 ether, 25);
+        avm.prank(operator);
+        vault.openEpoch(root3, keccak256("l3"), 0.5 ether, 16);
+        require(vault.windowSpent() == 24 ether, "rolling spent 16+8");
+    }
+
+    // ---- BUG-HUNT-9: emergency close stops a bad epoch mid-claim ----
+    function test_atk9_emergencyClose() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("emerg"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA30);
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        avm.prank(guardian);
+        vault.emergencyCloseEpoch(epochId);
+        require(vault.unallocated() == 20 ether - 0.2 ether, "unclaimed reserve returned");
+        (, bytes32[] memory proof1,,) = _tree16(vault, epochId, 0xA11CE, 1);
+        address stealth2 = address(0x57EA31);
+        bytes memory sig1 = _sig(pks[1], vault, epochId, stealth2);
+        avm.expectRevert();
+        vault.claim(epochId, eph[1], stealth2, proof1, sig1);
+        // Non-guardian cannot emergency-close.
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.emergencyCloseEpoch(epochId);
+    }
+
+    // ---- BUG-HUNT-9: pending guardian expiry + operator!=creator on rotate ----
+    function test_atk9_pendingExpiryAndCreatorSeparation() public {
+        (VeilVault vault,,,,) = _fundedEpoch(keccak256("pendexp"), 20 ether, 0.2 ether);
+        address newG = address(0xC0DE10);
+        avm.prank(guardian);
+        vault.rotateGuardian(newG);
+        avm.warp(block.timestamp + 7 days + 1);
+        avm.prank(newG);
+        avm.expectRevert();
+        vault.acceptGuardian();
+        avm.prank(guardian);
+        vault.cancelGuardianRotation();
+        require(vault.pendingGuardian() == address(0), "cancelled");
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateOperator(creator);
     }
 }

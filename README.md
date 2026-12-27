@@ -61,30 +61,30 @@ This is not a ZK system and does not claim to be one.
 What it does protect: reward amounts no longer reveal position size, and a
 claim does not have to land in the wallet that earned it.
 
-## Live testnet deployment v7 (chain 97, 2026-12-26)
+## Live testnet deployment v8 (chain 97, 2026-12-27)
 
 | Item | Address / tx |
 |---|---|
-| VeilVaultFactory | `0x8C27270CC6CFa30a569451528e8F8Cee2a90FDD6` |
-| VeilLauncherFactory | `0xCA1A0BA87Ce5D45D0f02CcC98aE6467dF384842B` |
-| Launcher | `0x9c36f382C218852Cd6D84fCE3130c5115991cAa3` |
-| Tax token (VEIL) | `0x075b7Bf4E945FF7DFc0C9930c6CA48F32dF47777` |
-| Pool | `0x296e07894612Fe5ef516d14bc52A72159eb54a6A` |
-| VeilVault | `0x2C7337fF55Bbe10f7DE73d3DCE1529C0CD925aab` |
-| Launch tx | `0xa3f3ff026c0a0f5bd6edc9279ee00a5eec83f08dd8de58ab1a261b2ebb5ee77c` |
-| Tax dispatch tx | `0x1d6064a9c3443562352983a49a2b610a0dd12b1d97d24b485307d4644330f47e` (276.713 MockUSD into the vault) |
-| Contributor claim tx | `0x8c34b7a04c0bc11cd64d4502bca4b944e48098a5a435ca112c67ad6c6282e411` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
-| Epoch 1 open tx | `0xa959edd07c522867613a16b3bb287e5e03f5f7ee165ebf3d6a7ab86d34bb8340` |
-| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period ended 2026-12-27 19:04:35 CST (on-chain claimStart 1798369475); as of 2026-12-27, 1/16 claimed, totalClaimed 2.0 MockUSD, unallocated 244.713 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
-| Stealth claim tx | `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2` (status 1, block 150908549; 2.0 MockUSD to fresh stealth address `0xA33bADd20D27814f2ABC22C99B73e108f526bC91` after the challenge period) |
+| VeilVaultFactory | `0x4094c63Bd35D76629FCB18e7815A7122837614a4` |
+| VeilLauncherFactory | `0x2F020D5A03A9067E8B1b1F5354c5f1b27c4aDa32` |
+| Launcher | `0x60DcBAB13338218e79bC4D9b196Ec46cc6fa971c` |
+| Tax token (VEIL) | `0x88ba2f0eF95Ed50cde998044BCF91bbc5e237777` |
+| Pool | `0x72c0fA2980B22e4A378D309695b685DFF69bB187` |
+| VeilVault | `0xDAc60c538e116bC9D1901F143d4557654C6d7540` |
+| Launch tx | `0x92b3f597fe119d1d8ab589ada0ab8257d456f011386431d36decca6aa43d0a75` |
+| Tax dispatch tx | `0xf4b5dac7b2b1f527afbf7169c54ed88492cb34d5450879b416250928fdab4040` (276.713 MockUSD into the vault) |
+| Contributor claim tx | `0xe1f85843beaf0df04560cf0ff5fc3e9c3a842c4ae96fcf2d3925bc3521867568` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
+| Epoch 1 open tx | `0xf1ae7f38002b0130160488e24c0f4a7cd43cb257ed98933e3a0d19305e30873c` |
+| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period running until 2026-12-28 19:26:37 CST (on-chain claimStart 1798457197); as of 2026-12-27, 0/16 claimed, totalClaimed 0 MockUSD, unallocated 244.713 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
+| Stealth claim | not yet — claim only after the challenge period ends 2026-12-28 19:26:37 CST (dry-run simulation reverts EpochInChallenge as expected); 0/16 claimed, not faked |
 | Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 
-Historical note: v7 supersedes the earlier testnet deployments (v3/v4/v5/v6; v6 epoch 1 completed its first stealth claim 1/16 on 2026-12-26, tx `0xad4b476abd358b348236ff01592189326d2629c5bd3c892827fc5b0e9878035c`)
+Historical note: v8 supersedes the earlier testnet deployments (v3/v4/v5/v6/v7; v7 epoch 1 completed its first stealth claim 1/16 on 2026-12-27, tx `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2`)
 after bug-hunt rounds fixed accounting-phantom quota on balance recovery,
 one-time ephemeral/stealth enforcement, serialised challenge periods,
 guardian operator/guardian rotation, two-step guardian rotation, cross-kind
 beacon upgrade rejection, contract-wallet refund/claim redirection, and
-role-collision checks. Earlier addresses are historical only, not the
+role-collision checks, factory/launcher guardian two-step rotation with expiry, exact rolling-window cap, proof-depth binding to leafCount, guardian emergency epoch close, and upgrade/proxy-initialisation hardening (BUG-HUNT-9). Earlier addresses are historical only, not the
 current deployment.
 
 The demo quote asset is MockUSD
@@ -112,17 +112,17 @@ price $1). Native BNB quotes are also supported by the contracts.
   requires `eth_hash` (pip `eth-hash`) or `pysha3` for Keccak-256 — not
   NIST SHA3)
 - `ui/index.html` — zero-dependency preview UI reading live chain-97 state
-- `ui/veil-vault.zip` — Flap vault-component package for v7
-  (sha256 `3777cc4862325baeb92d2bf43b2ba9f4e789e2b2123f636da24bf43001692f99`,
-  18,721 bytes, artifactId `vaultui_veil-vault_01MAS0EWFGSNKEDRVR4F6B4FNF`;
-  bound to the v7 VaultFactory/token below). The component wires real
+- `ui/veil-vault.zip` — Flap vault-component package for v8
+  (sha256 `185c1a4401927e42db48b84fb41fedef4bba12d852309544cca5cf4dcef55c2d`,
+  18,735 bytes, artifactId `vaultui_veil-vault_01MAVM4G8FRRPHC0XCJ3FEYN4B`;
+  bound to the v8 VaultFactory/token below). The component wires real
   vault reads (epoch, denomination, claimed count, unallocated revenue,
   operator/guardian) and the stealth claim action (epochId, ephemeral,
   stealth recipient, Merkle proof, signature) through the Flap SDK
   (`sdk.readContract` / `simulateContract` / `writeContract`), with a
   filled `VaultABI.ts` and en/zh i18n. `vault:e2e` (blocking 0) and `vault:package` passed on this exact file,
   and check/verify were re-run for real via `tools/verify_vault_package.mjs`
-  with nonexistent-folder/zip negative controls (2026-12-26, re-run for v7);
+  with nonexistent-folder/zip negative controls (2026-12-27, re-run for v8);
   preview link pending Flap team Workbench.
   The self-written `ui/index.html` / `docs/` App is the public read-only
   preview, not the claim surface.
@@ -130,15 +130,15 @@ price $1). Native BNB quotes are also supported by the contracts.
   (Component.tsx / VaultABI.ts / i18n.json / manifest.json, same files
   as inside `ui/veil-vault.zip`). Manifest binding is factory-scoped:
   `factoryAddress` is the VeilVaultFactory
-  `0x8C27270CC6CFa30a569451528e8F8Cee2a90FDD6` (the factory that created
+  `0x4094c63Bd35D76629FCB18e7815A7122837614a4` (the factory that created
   this Vault; per the template manifest docs the Vault address is
   runtime-derived by Flap in factory mode), with the 7777-suffix VEIL
   token as proof token. The Launcher component separately binds the
   VeilLauncherFactory.
 - `launcher-component/veil-launcher/` — Launcher detail component source
-  (`launcher-detail/v1`, three files, bound to the v7 LauncherFactory)
+  (`launcher-detail/v1`, three files, bound to the v8 LauncherFactory)
 - `ui/veil-launcher.zip` — packaged Launcher component
-  (sha256 `2d125954ad1ad42bda712d2a7f449a41445338597c8d05218197b1601e78d86b`, 2,984 bytes)
+  (sha256 `26d793cb3d7bfe33325b0cfa7971107fb94ed87ecad89f4c77ef68895673f6a8`, 2,984 bytes)
 - `docs/` — `docs/index.html` is the same read-only preview App;
   `docs/preview.png` is a self-written App preview card, not a Flap
   Workbench screenshot (the earlier duplicate `official-preview.png`
@@ -169,8 +169,8 @@ forge test
 BSC_TESTNET_RPC_URL=<your testnet RPC> forge test --match-contract VeilFork
 ```
 
-50 tests PASS, 0 failed, 0 skipped at v7 deployment time (2026-12-26):
-15 unit/fuzz tests in `Veil.t.sol`, 34 attacker-perspective tests in
+55 tests PASS, 0 failed, 0 skipped at v8 deployment time (2026-12-27):
+15 unit/fuzz tests in `Veil.t.sol`, 39 attacker-perspective tests in
 `VeilAttack.t.sol`, and 1 live Portal fork test in `VeilFork.t.sol`
 (fork run with a freshly mined salt via `VEIL_FORK_SALT_HEX`).
 Coverage includes double-claim, forged-proof and stranger-key reverts,
@@ -210,7 +210,7 @@ period, as a separate step; the script does not fake it.
 
 ## Demo disclosure & guardrails
 
-The v7 demo is self-generated: the 16 epoch leaves and the tax-generating
+The v8 demo is self-generated: the 16 epoch leaves and the tax-generating
 trades are self-traded testnet activity, not organic holders or volume.
 Guardrails: operator must differ from creator and from guardian; epochs need at least 16
 leaves, at most 25% of unallocated per epoch and 50% rolling 7 days, a

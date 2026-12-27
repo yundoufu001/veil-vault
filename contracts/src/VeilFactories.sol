@@ -17,7 +17,12 @@ import {VeilBeacon, VeilBeaconProxy} from "./VeilBeacon.sol";
 ///         schema field types, quoteCreationFee auto-fill.
 contract VeilLauncherFactory {
     address public immutable hub;
-    address public immutable guardian;
+    // BUG-HUNT-9: guardian was immutable, so vault-level rotation could
+    // never rotate the beacon upgrade authority (PAID Network: old key
+    // stayed admin). Two-step rotation with expiry, like the vault.
+    address public guardian;
+    address public pendingGuardian;
+    uint256 public pendingGuardianExpiry;
     address public immutable pairedVaultFactory;
     VeilBeacon public immutable beacon;
 
@@ -38,6 +43,7 @@ contract VeilLauncherFactory {
 
     constructor(address hub_, address guardian_, address pairedVaultFactory_) {
         if (hub_ == address(0) || guardian_ == address(0) || pairedVaultFactory_ == address(0)) revert ZeroAddress();
+        if (guardian_ == hub_ || guardian_ == pairedVaultFactory_ || guardian_ == address(this) || hub_ == pairedVaultFactory_) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
         pairedVaultFactory = pairedVaultFactory_;
@@ -57,7 +63,7 @@ contract VeilLauncherFactory {
         // Note: no re-encode equality check; off-chain encoders may add a tuple offset.
         if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET) revert TargetOutOfRange(c.targetRaise);
         if (c.saleDays == 0 || c.saleDays > MAX_SALE_DAYS) revert DurationOutOfRange(c.saleDays);
-        if (c.claimDays == 0 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays);
+        if (c.claimDays < 7 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays); // BUG-HUNT-9 floor
         // BUG-HUNT-7: operator as quote token / either factory can never open
         // epochs; reject at creation, not at launch after the raise.
         if (
@@ -87,6 +93,39 @@ contract VeilLauncherFactory {
         if (!r.meetsCreateFloor) revert BelowCreationFloor(r.quoteUsdWad, r.createFloorUsdWad);
     }
 
+    event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
+    event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
+    event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
+
+    function rotateGuardian(address newGuardian) external {
+        if (msg.sender != guardian) revert NotGuardian(msg.sender);
+        if (
+            newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
+                || newGuardian == pairedVaultFactory || newGuardian == address(this)
+                || newGuardian == address(beacon)
+        ) revert InvalidData();
+        pendingGuardian = newGuardian;
+        pendingGuardianExpiry = block.timestamp + 7 days;
+        emit GuardianRotationProposed(guardian, newGuardian);
+    }
+
+    function cancelGuardianRotation() external {
+        if (msg.sender != guardian) revert NotGuardian(msg.sender);
+        if (pendingGuardian == address(0)) revert InvalidData();
+        emit GuardianRotationCancelled(guardian, pendingGuardian);
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
+    }
+
+    function acceptGuardian() external {
+        if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
+        if (block.timestamp > pendingGuardianExpiry) revert InvalidData();
+        emit GuardianRotated(guardian, pendingGuardian);
+        guardian = pendingGuardian;
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
+    }
+
     /// @notice Upgrades the LAUNCHER beacon (named distinctly from the vault
     ///         factory's upgradeVaultImplementation: same-name functions on
     ///         both factories invited feeding the wrong implementation).
@@ -105,9 +144,9 @@ contract VeilLauncherFactory {
         f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); single-use per creator, generate a fresh one per launch", 0);
         f[4] = FieldDescriptor("targetRaise", "amount:BNB", "Raise target in raw quote units (scale by the chosen quote token decimals; native BNB = 18); half pools, half contributor buy", 0);
         f[5] = FieldDescriptor("saleDays", "select:uint16:1,7,14,30", "Contribution window (days)", 0);
-        f[6] = FieldDescriptor("claimDays", "select:uint16:1,7,14,30,90", "Reward epoch claim window (days)", 0);
+        f[6] = FieldDescriptor("claimDays", "select:uint16:7,14,30,90", "Reward epoch claim window (days, min 7)", 0);
         f[7] = FieldDescriptor("quoteToken", "address", "Quote token; zero address = native BNB", 0);
-        f[8] = FieldDescriptor("operator", "address", "Epoch operator (must differ from creator)", 0);
+        f[8] = FieldDescriptor("operator", "address", "Epoch operator (must differ from creator/guardian/quote and from the predicted tax-token address)", 0);
         schema.fields = f;
         schema.isArray = false;
     }
@@ -118,7 +157,9 @@ contract VeilLauncherFactory {
 ///         VeilLaunchers from the paired factory with the exact fee shape.
 contract VeilVaultFactory {
     address public immutable hub;
-    address public immutable guardian;
+    address public guardian;
+    address public pendingGuardian;
+    uint256 public pendingGuardianExpiry;
     address public immutable launcherFactory;
     VeilBeacon public immutable beacon;
 
@@ -138,6 +179,7 @@ contract VeilVaultFactory {
 
     constructor(address hub_, address guardian_, address launcherFactory_) {
         if (hub_ == address(0) || guardian_ == address(0) || launcherFactory_ == address(0)) revert ZeroAddress();
+        if (guardian_ == hub_ || guardian_ == launcherFactory_ || guardian_ == address(this) || hub_ == launcherFactory_) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
         launcherFactory = launcherFactory_;
@@ -181,10 +223,43 @@ contract VeilVaultFactory {
             abi.decode(vaultData, (address, address, uint256, address));
         if (quoteToken != p.quoteToken) revert InvalidVaultData();
         if (namedLauncher != creator) revert VaultDataLauncherMismatch(creator, namedLauncher);
-        if (operator == address(0) || operator == guardian || operator == creator || claimWindow < 1 days || claimWindow > 90 days) revert InvalidVaultData();
+        if (operator == address(0) || operator == guardian || operator == creator || claimWindow < 7 days || claimWindow > 90 days) revert InvalidVaultData();
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));
         emit VeilVaultCreated(vault, token, creator);
+    }
+
+    event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
+    event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
+    event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
+
+    function rotateGuardian(address newGuardian) external {
+        if (msg.sender != guardian) revert NotGuardian(msg.sender);
+        if (
+            newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
+                || newGuardian == launcherFactory || newGuardian == address(this)
+                || newGuardian == address(beacon)
+        ) revert InvalidVaultData();
+        pendingGuardian = newGuardian;
+        pendingGuardianExpiry = block.timestamp + 7 days;
+        emit GuardianRotationProposed(guardian, newGuardian);
+    }
+
+    function cancelGuardianRotation() external {
+        if (msg.sender != guardian) revert NotGuardian(msg.sender);
+        if (pendingGuardian == address(0)) revert InvalidVaultData();
+        emit GuardianRotationCancelled(guardian, pendingGuardian);
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
+    }
+
+    function acceptGuardian() external {
+        if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
+        if (block.timestamp > pendingGuardianExpiry) revert InvalidVaultData();
+        emit GuardianRotated(guardian, pendingGuardian);
+        guardian = pendingGuardian;
+        pendingGuardian = address(0);
+        pendingGuardianExpiry = 0;
     }
 
     function upgradeVaultImplementation(address newImplementation) external {
