@@ -75,7 +75,8 @@ claim does not have to land in the wallet that earned it.
 | Tax dispatch tx | `0x1d6064a9c3443562352983a49a2b610a0dd12b1d97d24b485307d4644330f47e` (276.713 MockUSD into the vault) |
 | Contributor claim tx | `0x8c34b7a04c0bc11cd64d4502bca4b944e48098a5a435ca112c67ad6c6282e411` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
 | Epoch 1 open tx | `0xa959edd07c522867613a16b3bb287e5e03f5f7ee165ebf3d6a7ab86d34bb8340` |
-| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period ends 2026-12-27 19:04:35 CST (on-chain claimStart 1798369475); as of 2026-12-26, 0/16 claimed, unallocated 244.713 MockUSD (epoch budget reserved at openEpoch; stealth claim is scheduled after the challenge period and is not claimed yet) |
+| Epoch 1 | 16 leaves, 2.0 MockUSD denomination, 1-day challenge period ended 2026-12-27 19:04:35 CST (on-chain claimStart 1798369475); as of 2026-12-27, 1/16 claimed, totalClaimed 2.0 MockUSD, unallocated 244.713 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
+| Stealth claim tx | `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2` (status 1, block 150908549; 2.0 MockUSD to fresh stealth address `0xA33bADd20D27814f2ABC22C99B73e108f526bC91` after the challenge period) |
 | Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 
 Historical note: v7 supersedes the earlier testnet deployments (v3/v4/v5/v6; v6 epoch 1 completed its first stealth claim 1/16 on 2026-12-26, tx `0xad4b476abd358b348236ff01592189326d2629c5bd3c892827fc5b0e9878035c`)
