@@ -21,6 +21,7 @@ recompute for transparency, and does NOT claim they verify under v1.
 
 Usage:
   python3 tools/verify_datahash.py epoch-leaves.json [--expect 0x...]
+      [--expect-root 0x...] [--expect-vault 0x...] [--expect-chain 97]
   python3 tools/verify_datahash.py --self-test [--legacy-file epoch-leaves-v8.json]
 
 Exit codes: 0 = v1 recompute matches; 1 = mismatch / bad file;
@@ -82,9 +83,10 @@ def keccak(data=b""):
     return b"".join(a[i].to_bytes(8, "little") for i in range(4))
 
 
-assert keccak(b"").hex() == (
-    "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"), \
-    "keccak self-check failed"
+# Explicit check, not assert: python -O strips asserts (BUG-HUNT-10/12B).
+if keccak(b"").hex() != \
+        "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470":
+    sys.exit("BLOCKED: keccak self-check failed")
 
 
 def normalise_leaf(x):
@@ -138,23 +140,73 @@ def merkle_root(leaves):
     return level[0]
 
 
-def verify_file(path, expect=None):
-    with open(path) as f:
-        doc = json.load(f)
+def verify_file(path, expect=None, expect_root=None, expect_vault=None,
+                expect_chain=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError) as exc:
+        print(f"MISMATCH cannot read {path}: {exc}")
+        return 1
+    if not isinstance(doc, dict) or not isinstance(doc.get("leaves"), list):
+        print("MISMATCH file is not an epoch-leaves object with a leaves array")
+        return 1
     leaves = doc["leaves"]
-    file_hash = (doc.get("dataHash") or doc.get("data_hash") or "").lower()
+    file_hash = doc.get("dataHash") or doc.get("data_hash") or ""
+    if not isinstance(file_hash, str):
+        print("MISMATCH dataHash field is not a string")
+        return 1
+    file_hash = file_hash.lower()
     epoch_id = doc.get("epochId", doc.get("epoch_id"))
     rule_version = doc.get("ruleVersion")
     print(f"file={path} epochId={epoch_id} leaves={len(leaves)} "
-          f"ruleVersion={rule_version!r} demo={doc.get('demo')}")
-    if "leafCount" in doc and doc["leafCount"] != len(leaves):
-        print(f"MISMATCH leafCount field {doc['leafCount']} != {len(leaves)} leaves")
+          f"ruleVersion={rule_version!r} demo={doc.get('demo')} "
+          f"chainId={doc.get('chainId')} vault={doc.get('vault')}")
+    # BUG-HUNT-12B: root/dataHash recompute alone does NOT bind this file
+    # to a vault/chain (leaves bind them, but a self-consistent file for a
+    # different vault recomputes cleanly). Say so, and check expectations
+    # when the guardian supplies them from chain.
+    if expect_vault is None and expect_chain is None and expect_root is None:
+        print("WARNING: vault/chain not checked -- a self-consistent file "
+              "for a DIFFERENT vault also passes this recompute. Compare "
+              "root+dataHash against the on-chain epoch (or pass "
+              "--expect-root/--expect-vault/--expect-chain).")
+    if expect_vault is not None:
+        got = str(doc.get("vault") or "").lower()
+        print(f"vault expected={expect_vault.lower()} file={got} "
+              f"match={got == expect_vault.lower()}")
+        if got != expect_vault.lower():
+            return 1
+    if expect_chain is not None:
+        print(f"chainId expected={expect_chain} file={doc.get('chainId')} "
+              f"match={doc.get('chainId') == expect_chain}")
+        if doc.get("chainId") != expect_chain:
+            return 1
+    if "leafCount" in doc and (isinstance(doc["leafCount"], bool)
+                               or doc["leafCount"] != len(leaves)):
+        print(f"MISMATCH leafCount field {doc['leafCount']!r} != {len(leaves)} leaves")
         return 1
-    if doc.get("root"):
-        root = "0x" + merkle_root(leaves).hex()
+    try:
+        normalised = [normalise_leaf(x) for x in leaves]
+    except (ValueError, TypeError) as exc:
+        print(f"MISMATCH bad leaf: {exc}")
+        return 1
+    if len(set(normalised)) != len(normalised):
+        print("MISMATCH duplicate leaves")
+        return 1
+    root = "0x" + merkle_root(leaves).hex() if leaves else None
+    if doc.get("root") is not None:
+        if not isinstance(doc["root"], str):
+            print("MISMATCH root field is not a string")
+            return 1
         print(f"root recomputed={root} file={doc['root'].lower()} "
               f"match={root == doc['root'].lower()}")
         if root != doc["root"].lower():
+            return 1
+    if expect_root:
+        print(f"root expected (on-chain)={expect_root.lower()} "
+              f"match={root == expect_root.lower()}")
+        if root != expect_root.lower():
             return 1
     if not rule_version:
         old = "0x" + legacy_data_hash(leaves).hex()
@@ -164,7 +216,18 @@ def verify_file(path, expect=None):
         print(f"legacy-definition recompute={old} file={file_hash} "
               f"match={old == file_hash}")
         return 2
-    recomputed = "0x" + compute_data_hash(epoch_id, leaves, rule_version).hex()
+    if isinstance(epoch_id, bool) or not isinstance(epoch_id, int):
+        print(f"MISMATCH epochId must be a JSON integer, got {epoch_id!r}")
+        return 1
+    if not (16 <= len(leaves) <= 65536):
+        print(f"MISMATCH leafCount {len(leaves)} outside contract bounds "
+              "[16, 65536]; this cannot be an opened epoch")
+        return 1
+    try:
+        recomputed = "0x" + compute_data_hash(epoch_id, leaves, rule_version).hex()
+    except (ValueError, TypeError) as exc:
+        print(f"MISMATCH {exc}")
+        return 1
     print(f"dataHash recomputed (veil-datahash-v1)={recomputed}")
     print(f"dataHash in file                      ={file_hash}")
     ok = recomputed == file_hash
@@ -193,8 +256,12 @@ def _load_deploy_fallback():
     """Extract deploy.py's fallback function by AST (importing deploy.py
     would pull web3/eth_account and run deployment setup)."""
     here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(here, "..", "contracts", "script", "deploy.py")
-    tree = ast.parse(open(path).read())
+    # Repo layout: tools/../contracts/script/deploy.py.
+    # PC deploy layout: veil/tools/../script/deploy.py.
+    candidates = [os.path.join(here, "..", "contracts", "script", "deploy.py"),
+                  os.path.join(here, "..", "script", "deploy.py")]
+    path = next((c for c in candidates if os.path.isfile(c)), candidates[0])
+    tree = ast.parse(open(path, encoding="utf-8").read())
     fn = None
     definition = None
     for node in tree.body:
@@ -280,7 +347,7 @@ def self_test(legacy_file=None):
           legacy_data_hash(leaves) != h_verify)
 
     if legacy_file:
-        doc = json.load(open(legacy_file))
+        doc = json.load(open(legacy_file, encoding="utf-8"))
         file_hash = (doc.get("dataHash") or doc.get("data_hash") or "").lower()
         check(f"legacy file {legacy_file}: no ruleVersion (pre-v1 format)",
               not doc.get("ruleVersion"))
@@ -306,6 +373,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("file", nargs="?", help="epoch-leaves / build output JSON")
     parser.add_argument("--expect", help="expected dataHash, e.g. on-chain value")
+    parser.add_argument("--expect-root", help="expected Merkle root, e.g. on-chain epochs(id).root")
+    parser.add_argument("--expect-vault", help="expected vault address the file must name")
+    parser.add_argument("--expect-chain", type=int, help="expected chainId the file must name")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--legacy-file", help="pre-v1 epoch-leaves file to "
                         "demonstrate explicit non-recompute under v1")
@@ -314,4 +384,5 @@ if __name__ == "__main__":
         sys.exit(self_test(args.legacy_file))
     if not args.file:
         parser.error("give an epoch-leaves file or --self-test")
-    sys.exit(verify_file(args.file, args.expect))
+    sys.exit(verify_file(args.file, args.expect, args.expect_root,
+                         args.expect_vault, args.expect_chain))

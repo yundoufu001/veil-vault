@@ -7,13 +7,17 @@ key per (vault, epoch) (secrets/stealth-claim-<vault>-<epoch>.json, mode
 links claims), picks the first ephemeral not yet claimed on-chain, signs
 with the ephemeral key, and relays the claim from the testnet wallet.
 Refuses to run before the challenge period ends unless --dry-run, which
-only simulates and reports the expected revert.
+only simulates and reports the expected revert. Pin the intended vault
+with --expect-vault 0x... (or VEIL_EXPECT_VAULT) so a stale
+deploy-output.json for a previous deployment cannot silently redirect
+the claim (BUG-HUNT-12B).
 """
 import json
 import os
 import re
 import sys
 import tempfile
+import time
 
 for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
     os.environ.pop(var, None)
@@ -26,11 +30,55 @@ RPC = os.environ.get("VEIL_RPC", "https://data-seed-prebsc-1-s1.binance.org:8545
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def atomic_write_json(path, obj, mode=0o600):
+    """Tmp+fsync+replace at `mode`; a pre-existing loose-permission file
+    never stays loose and a crash never truncates the previous file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".veil-tmp-")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def norm_addr(a, what):
+    if not isinstance(a, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", a.strip()):
+        sys.exit(f"BLOCKED: {what} is not a 0x address: {a!r}")
+    # Checksum form: web3.py rejects plain-lowercase contract addresses
+    # (caught by PC dry-run, BUG-HUNT-12B).
+    return Web3.to_checksum_address("0x" + a.strip()[2:].lower())
+
+
 def main():
     dry = "--dry-run" in sys.argv
+    expect_vault = os.environ.get("VEIL_EXPECT_VAULT", "")
+    if "--expect-vault" in sys.argv:
+        i = sys.argv.index("--expect-vault")
+        if i + 1 >= len(sys.argv):
+            sys.exit("BLOCKED: --expect-vault needs an address")
+        expect_vault = sys.argv[i + 1]
     out = json.load(open(os.path.join(BASE, "deploy-output.json")))
-    vault_addr = out["vault"]
-    epoch_id = out["epoch_id"]
+    vault_addr = norm_addr(out.get("vault"), "deploy-output vault")
+    if vault_addr == "0x" + "00" * 20:
+        sys.exit("BLOCKED: deploy-output vault is the zero address")
+    if expect_vault and norm_addr(expect_vault, "--expect-vault").lower() != vault_addr.lower():
+        sys.exit(f"BLOCKED: deploy-output vault {vault_addr} != expected "
+                 f"{expect_vault} (stale deploy-output.json for another deployment?)")
+    epoch_id = out.get("epoch_id")
+    if isinstance(epoch_id, bool) or not isinstance(epoch_id, int) or epoch_id <= 0:
+        sys.exit(f"BLOCKED: deploy-output epoch_id must be a positive integer, got {epoch_id!r}")
+    epoch_root_file = out.get("epoch_root")
+    if not isinstance(epoch_root_file, str) or not re.fullmatch(
+            r"0x[0-9a-fA-F]{64}", epoch_root_file.strip()):
+        sys.exit("BLOCKED: deploy-output epoch_root missing/malformed; "
+                 "refusing to claim without a root to cross-check")
+    epoch_root_file = epoch_root_file.strip().lower()
     w3 = Web3(Web3.HTTPProvider(RPC, request_kwargs={"timeout": 30}))
     try:
         from web3.middleware import ExtraDataToPOAMiddleware
@@ -48,7 +96,7 @@ def main():
     now = w3.eth.get_block("latest")["timestamp"]
     print(f"vault={vault_addr} epoch={epoch_id} challenge_until={challenge_until} "
           f"claim_start={claim_start} deadline={deadline} now={now} closed={closed}")
-    if "epoch_root" in out and root_onchain.hex().removeprefix("0x") != out["epoch_root"].removeprefix("0x"):
+    if "0x" + root_onchain.hex().removeprefix("0x").lower() != epoch_root_file:
         sys.exit("BLOCKED: deploy-output epoch_root does not match on-chain root (wrong vault/file?)")
     if closed:
         sys.exit("BLOCKED: epoch already closed")
@@ -90,12 +138,16 @@ def main():
         proof.append(level[idx ^ 1])
         level = [pair(level[i], level[i + 1]) for i in range(0, len(level), 2)]
         idx //= 2
-    if "0x" + level[0].hex() != out["epoch_root"]:
+    if "0x" + level[0].hex() != epoch_root_file:
         sys.exit("BLOCKED: locally rebuilt root != deploy-output epoch_root")
 
     stealth_path = os.path.join(
         BASE, "secrets", f"stealth-claim-{vault_addr.lower()}-{epoch_id}.json")
     if os.path.exists(stealth_path):
+        try:
+            os.chmod(stealth_path, 0o600)  # never leave a claim key loose
+        except OSError:
+            pass
         stealth = Account.from_key(json.load(open(stealth_path))["key"])
     else:
         stealth = Account.create()
@@ -150,30 +202,71 @@ def main():
     if dry:
         return
 
-    text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
-    relay = Account.from_key(re.search(r"Private key:\s*(0x[0-9a-fA-F]{64})", text).group(1))
-    # BUG-HUNT-11B: estimate instead of a fixed 500k (proof depth / quote
-    # token cost vary); cap the estimate so a lying RPC cannot inflate it.
-    est = vault.functions.claim(*args).estimate_gas({"from": relay.address})
-    gas = min(max(int(est * 1.2), 100_000), 2_000_000)
-    tx = vault.functions.claim(*args).build_transaction({
-        "from": relay.address, "gas": gas,
-        "nonce": w3.eth.get_transaction_count(relay.address),
-        "chainId": 97, "gasPrice": min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)})  # BUG-HUNT-10: cap RPC-quoted gasPrice
-    h = w3.eth.send_raw_transaction(relay.sign_transaction(tx).raw_transaction)
-    receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
-    print(f"claim tx={h.hex()} status={receipt.status} gas={receipt.gasUsed}")
-    if receipt.status != 1:
-        sys.exit(f'BLOCKED: claim tx reverted status={receipt.status}')
-    usd = w3.eth.contract(address=out.get("quote", "0x190C989D5665a0e404B444b53CAE9AbCfb600157"),
-                          abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
-                                "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]}])
-    print(f"stealth MockUSD balance={usd.functions.balanceOf(stealth.address).call() / 1e18}")
-    fd = os.open(os.path.join(BASE, "claim-output.json"),
-                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"tx": h.hex(), "status": receipt.status, "stealth": stealth.address,
-                   "ephemeral": eph.address, "epoch_id": epoch_id, "vault": vault_addr}, f, indent=2)
+    # BUG-HUNT-12B: one broadcaster at a time. Two concurrent runs pick
+    # the same ephemeral/stealth/nonce; one reverts and burns gas. Stale
+    # locks (>15 min, longer than the 180s receipt wait) are broken.
+    lock_path = os.path.join(BASE, "secrets", f"claim-{vault_addr}-{epoch_id}.lock")
+    try:
+        lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        age = time.time() - os.path.getmtime(lock_path)
+        if age < 900:
+            sys.exit(f"BLOCKED: another claim run holds {lock_path} "
+                     f"({age:.0f}s old); wait for it or remove the lock if "
+                     "you are sure no claim process is running")
+        os.unlink(lock_path)
+        lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(lock_fd, str(os.getpid()).encode())
+    os.close(lock_fd)
+    try:
+        text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
+        m = re.search(r"Private key:\s*(0x[0-9a-fA-F]{64})", text)
+        if not m:
+            sys.exit("BLOCKED: relay key not found in secrets/testnet-wallet.txt")
+        relay = Account.from_key(m.group(1))
+        # BUG-HUNT-11B: estimate instead of a fixed 500k (proof depth / quote
+        # token cost vary); cap the estimate so a lying RPC cannot inflate it.
+        try:
+            est = vault.functions.claim(*args).estimate_gas({"from": relay.address})
+        except Exception as exc:
+            sys.exit(f"BLOCKED: claim estimate_gas reverted (state changed?): {exc}")
+        gas = min(max(int(est * 1.2), 100_000), 2_000_000)
+        tx = vault.functions.claim(*args).build_transaction({
+            "from": relay.address, "gas": gas,
+            "nonce": w3.eth.get_transaction_count(relay.address, "pending"),
+            "chainId": 97, "gasPrice": min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)})  # BUG-HUNT-10: cap RPC-quoted gasPrice
+        signed = relay.sign_transaction(tx)
+        tx_hash = "0x" + keccak(signed.raw_transaction).hex()
+        # Checkpoint BEFORE broadcast: a crash after send must not lose the
+        # tx hash / stealth pairing (the stealth file alone does not say
+        # which tx paid it).
+        atomic_write_json(os.path.join(BASE, "claim-pending.json"), {
+            "tx": tx_hash, "stealth": stealth.address, "ephemeral": eph.address,
+            "epoch_id": epoch_id, "vault": vault_addr, "broadcast_at": int(time.time())})
+        h = w3.eth.send_raw_transaction(signed.raw_transaction)
+        print(f"claim broadcast tx={h.hex()}")
+        receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
+        print(f"claim tx={h.hex()} status={receipt.status} gas={receipt.gasUsed}")
+        if receipt.status != 1:
+            sys.exit(f'BLOCKED: claim tx reverted status={receipt.status}')
+        usd = w3.eth.contract(address=out.get("quote", "0x190C989D5665a0e404B444b53CAE9AbCfb600157"),
+                              abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
+                                    "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]},
+                                   {"name": "decimals", "type": "function", "stateMutability": "view",
+                                    "inputs": [], "outputs": [{"type": "uint8"}]}])
+        bal = usd.functions.balanceOf(stealth.address).call()
+        try:
+            decimals = usd.functions.decimals().call()
+        except Exception:
+            decimals = 18
+        whole, frac = divmod(bal, 10 ** decimals)
+        print(f"stealth quote balance={whole}.{frac:0{decimals}d} (raw {bal}, decimals {decimals})")
+        atomic_write_json(os.path.join(BASE, "claim-output.json"), {
+            "tx": h.hex(), "status": receipt.status, "stealth": stealth.address,
+            "ephemeral": eph.address, "epoch_id": epoch_id, "vault": vault_addr})
+    finally:
+        if os.path.exists(lock_path):
+            os.unlink(lock_path)
 
 
 if __name__ == "__main__":

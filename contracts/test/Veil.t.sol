@@ -79,7 +79,7 @@ contract MockPortal {
         r.meetsCreateFloor = r.quoteUsdWad >= r.createFloorUsdWad;
         r.meetsFloor = r.quoteUsdWad >= r.floorUsdWad;
     }
-    function launchTaxTokenV2(CreateTaxTokenParams calldata p, Distribution calldata d, CreatorBuyParams calldata)
+    function launchTaxTokenV2(CreateTaxTokenParams calldata p, Distribution calldata d, CreatorBuyParams calldata buy)
         external payable returns (address token, address pool)
     {
         require(saltLocker[p.salt] == msg.sender, "locker");
@@ -93,7 +93,13 @@ contract MockPortal {
         token = address(t);
         pool = address(uint160(uint256(keccak256(abi.encode(p.salt, "pool")))));
         // Simulate same-tx creator buy landing in the launcher (custodied).
-        if (p.creatorBuyQuote > 0) t.mint(msg.sender, p.totalSupply / 3);
+        // Live v10 bought 449,436.796 of 1,000,000 supply; mock 44.9% and
+        // enforce the creator-buy minimum output like a real Portal.
+        if (p.creatorBuyQuote > 0) {
+            uint256 bought = p.totalSupply * 449 / 1000;
+            require(bought >= buy.minOutputAmount, "minOutput");
+            t.mint(msg.sender, bought);
+        }
         for (uint256 i = 0; i < p.feeConfigs.length; ++i) {
             if (p.feeConfigs[i].feeType == FeeSlotType.VAULT) {
                 FeeConfigVault memory v = abi.decode(p.feeConfigs[i].configData, (FeeConfigVault));

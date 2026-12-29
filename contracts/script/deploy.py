@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 
 for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
@@ -34,11 +35,17 @@ MOCK_USD = "0x190C989D5665a0e404B444b53CAE9AbCfb600157"
 V2_ROUTER = "0xc9D63ddCB9549578057EAB6A83a543DdFEE2b8c3"
 # Committed salt was consumed by an earlier deployment; a rerun must mine a
 # fresh one (script/mine_salt.py) and pass it via VEIL_SALT (hex, no 0x).
-SALT = bytes.fromhex(os.environ.get(
-    "VEIL_SALT", "775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c"))
+_SALT_RAW = os.environ.get(
+    "VEIL_SALT", "775e19aa64230e286b6dd4361c07c3dbcfc1c7d42668ef00377d1e473ca9332c")
+try:
+    # mine_salt.py prints salt=0x...; accept that form verbatim (BUG-HUNT-12B:
+    # bytes.fromhex crashed on the 0x prefix at import time).
+    SALT = bytes.fromhex(_SALT_RAW.strip().removeprefix("0x").removeprefix("0X"))
+except ValueError:
+    SALT = b""  # validated in main() before any paid tx
 TARGET = 1600 * 10**18  # half pools (800 MockUSD clears $750 floor), half contributor buy
 OPERATOR = os.environ.get("VEIL_OPERATOR", "")  # must differ from creator; set on PC
-META_CID = os.environ.get("VEIL_META_CID", "")  # required: real uploaded CID
+META_CID = os.environ.get("VEIL_META_CID", "").strip()  # required: real uploaded CID
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = {}
@@ -111,7 +118,9 @@ def _load_compute_data_hash():
     """Prefer the shared implementation in tools/build_epoch.py (same
     function object the eligibility builder uses); fall back to the
     identical copy above if tools/ is absent in this layout."""
-    path = os.path.join(os.path.dirname(BASE), "tools", "build_epoch.py")
+    candidates = [os.path.join(os.path.dirname(BASE), "tools", "build_epoch.py"),
+                  os.path.join(BASE, "tools", "build_epoch.py")]  # PC layout
+    path = next((c for c in candidates if os.path.isfile(c)), candidates[0])
     if os.path.isfile(path):
         try:
             import importlib.util
@@ -135,6 +144,17 @@ def artifact(name):
         sys.exit(f"BLOCKED: artifact {name} not found under out/")
     # Prefer the grouped source file (VeilFactories.sol) over stale per-contract dirs.
     hits.sort(key=lambda h: (0 if "VeilFactories" in h or "VeilVault.sol" in h or "VeilLauncher.sol" in h else 1, h))
+    # Stale-bytecode guard: deploying an artifact older than the sources
+    # silently ships the previous version (forge build forgotten after a
+    # source sync). Rebuild instead of guessing.
+    src_dir = os.path.join(BASE, "src")
+    if os.path.isdir(src_dir):
+        newest_src = max((os.path.getmtime(os.path.join(src_dir, f))
+                          for f in os.listdir(src_dir) if f.endswith(".sol")),
+                         default=0)
+        if newest_src > os.path.getmtime(hits[0]) + 2:
+            sys.exit(f"BLOCKED: artifact {hits[0]} is older than contracts/src; "
+                     "run forge build so the deployed bytecode matches the source")
     with open(hits[0]) as f:
         return json.load(f)
 
@@ -148,6 +168,30 @@ def load_key():
     return m.group(1)
 
 
+def atomic_write_json(path, obj, mode=0o644):
+    """Tmp+fsync+replace (BUG-HUNT-12B: checkpoint files were truncated
+    in place after every paid tx; a crash mid-write lost the addresses
+    already paid for)."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".veil-tmp-")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def capped_gas_price(w3):
+    # BUG-HUNT-12B: RPC-quoted gasPrice was unbounded in deploy (claim
+    # already capped at 50 gwei); a lying RPC could burn the balance.
+    return min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)
+
+
 def main():
     w3 = Web3(Web3.HTTPProvider(RPC, request_kwargs={"timeout": 30}))
     try:
@@ -156,13 +200,32 @@ def main():
     except ImportError:
         from web3.middleware import geth_poa_middleware
         w3.middleware_onion.inject(geth_poa_middleware, layer=0)
-    assert w3.eth.chain_id == 97, "not chain 97"
-    if not META_CID or META_CID == "bafkrei-veil-demo":
+    if w3.eth.chain_id != 97:  # explicit, not assert: python -O strips asserts
+        sys.exit(f"BLOCKED: RPC chain_id {w3.eth.chain_id} != 97; refusing to deploy")
+    if not META_CID or META_CID == "bafkrei-veil-demo" or not re.fullmatch(
+            r"(bafkrei[a-z2-7]{52}|bafy[a-z2-7]{50,}|Qm[1-9A-HJ-NP-Za-km-z]{44})", META_CID):
         sys.exit("BLOCKED: set VEIL_META_CID to a real uploaded metadata CID "
                  "(the old default was a placeholder, not a CID)")
     if not os.environ.get("VEIL_SALT"):
         sys.exit("BLOCKED: set VEIL_SALT to a freshly mined salt "
                  "(the committed salt was already consumed by an earlier deployment)")
+    if len(SALT) != 32:
+        sys.exit(f"BLOCKED: VEIL_SALT must be 32 bytes of hex (mine_salt.py output), "
+                 f"got {len(SALT)} bytes")
+    # Rerun guard (BUG-HUNT-12B): a second deploy.py run used to redeploy
+    # everything from scratch, burning tBNB and orphaning the previous
+    # deployment's checkpoint. Resume scripts handle partial runs.
+    prev_output = os.path.join(BASE, "deploy-output.json")
+    if os.path.exists(prev_output) and os.environ.get("VEIL_FORCE_NEW_DEPLOY") != "1":
+        try:
+            prev = json.load(open(prev_output))
+        except ValueError:
+            prev = {}
+        if isinstance(prev, dict) and any(
+                isinstance(v, dict) and v.get("tx") for v in prev.values()):
+            sys.exit("BLOCKED: deploy-output.json already records a deployment "
+                     f"(vault={prev.get('vault')}); archive it (and epoch-leaves.json) "
+                     "explicitly, or set VEIL_FORCE_NEW_DEPLOY=1, before deploying again")
     acct = Account.from_key(load_key())
     me = acct.address
     balance = w3.eth.get_balance(me)
@@ -173,17 +236,36 @@ def main():
     os.makedirs(os.path.join(BASE, "secrets"), mode=0o700, exist_ok=True)
     for name in ("VeilVaultFactory", "VeilLauncherFactory", "VeilLauncher", "VeilVault"):
         artifact(name)
-    need = 20_000_000 * max(w3.eth.gas_price, 100_000_000) + 5 * 10**15
+    need = 20_000_000 * capped_gas_price(w3) + 5 * 10**15
     if balance < need:
         sys.exit(f"BLOCKED: need >= {need / 1e18:.4f} tBNB at current gas price "
                  f"(~20M gas + 0.005 salt-lock fee), have {balance / 1e18:.4f}")
 
-    # Operator-key mismatch must fail before any paid tx, not after launch.
-    if OPERATOR:
-        op_path_early = os.path.join(BASE, "secrets", "operator-key.json")
-        if not os.path.exists(op_path_early) or \
-                Account.from_key(json.load(open(op_path_early))["key"]).address.lower() != OPERATOR.lower():
-            sys.exit("BLOCKED: VEIL_OPERATOR does not match secrets/operator-key.json")
+    # Resolve + validate the operator BEFORE any paid tx (BUG-HUNT-12B:
+    # operator==creator / operator==guardian used to surface only after
+    # the factories were deployed and MockUSD minted). The operator key
+    # file is written atomically at 0600 -- it previously used a plain
+    # open("w") at umask permissions, i.e. a world-readable private key.
+    op_path = os.path.join(BASE, "secrets", "operator-key.json")
+    if os.path.exists(op_path):
+        try:
+            os.chmod(op_path, 0o600)
+        except OSError:
+            pass
+        operator_acct = Account.from_key(json.load(open(op_path))["key"])
+    else:
+        operator_acct = Account.create()
+        atomic_write_json(op_path, {"address": operator_acct.address,
+                                    "key": operator_acct.key.hex()}, mode=0o600)
+    operator_addr = OPERATOR or operator_acct.address
+    if operator_addr.lower() != operator_acct.address.lower():
+        sys.exit("BLOCKED: VEIL_OPERATOR does not match secrets/operator-key.json; "
+                 "openEpoch is signed with that file and would fail after launch")
+    for role, addr in (("creator/deployer", me), ("guardian", GUARDIAN),
+                       ("portal", PORTAL), ("quote token", MOCK_USD),
+                       ("router", V2_ROUTER)):
+        if operator_addr.lower() == addr.lower():
+            sys.exit(f"BLOCKED: operator must differ from {role} ({addr})")
 
     nonce = w3.eth.get_transaction_count(me)
 
@@ -193,7 +275,7 @@ def main():
         tx["chainId"] = 97
         tx.pop("maxFeePerGas", None)
         tx.pop("maxPriorityFeePerGas", None)
-        tx.setdefault("gasPrice", max(w3.eth.gas_price, 100_000_000))
+        tx.setdefault("gasPrice", capped_gas_price(w3))
         signed = acct.sign_transaction(tx)
         h = w3.eth.send_raw_transaction(signed.raw_transaction)
         receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
@@ -201,8 +283,7 @@ def main():
         OUT[label] = {"tx": h.hex(), "gasUsed": receipt.gasUsed, "status": receipt.status}
         # Checkpoint after every tx: a mid-run failure must not lose the
         # addresses/txs already paid for (OUT used to be written only at end).
-        with open(os.path.join(BASE, "deploy-output.json"), "w") as f:
-            json.dump(OUT, f, indent=2)
+        atomic_write_json(os.path.join(BASE, "deploy-output.json"), OUT)
         print(f"{label}: tx={h.hex()} gas={receipt.gasUsed} status={receipt.status}")
         if receipt.status != 1:
             sys.exit(f"FAILED: {label} reverted")
@@ -213,6 +294,8 @@ def main():
         contract = w3.eth.contract(abi=art["abi"], bytecode=art["bytecode"]["object"])
         tx = contract.constructor(*args).build_transaction({"from": me, "gas": 7_000_000})
         receipt = send(tx, label)
+        if not receipt.contractAddress:
+            sys.exit(f"FAILED: {label} receipt has no contractAddress")
         OUT[label]["address"] = receipt.contractAddress
         return w3.eth.contract(address=receipt.contractAddress, abi=art["abi"])
 
@@ -244,7 +327,9 @@ def main():
     launcher_factory = deploy(
         "VeilLauncherFactory", [PORTAL, GUARDIAN, vault_factory.address], "deploy_launcher_factory"
     )
-    assert launcher_factory.address == predicted_launcher_factory, "factory prediction"
+    if launcher_factory.address != predicted_launcher_factory:
+        sys.exit("FAILED: launcher factory address != CREATE prediction; "
+                 "factory pairing is broken, do not continue")
 
     portal_abi = [
         {"name": "SALT_LOCK_FEE", "type": "function", "stateMutability": "view",
@@ -266,24 +351,14 @@ def main():
          "inputs": [{"type": "address"}, {"type": "uint256"}], "outputs": [{"type": "bool"}]},
         {"name": "balanceOf", "type": "function", "stateMutability": "view",
          "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]},
+        {"name": "allowance", "type": "function", "stateMutability": "view",
+         "inputs": [{"type": "address"}, {"type": "address"}],
+         "outputs": [{"type": "uint256"}]},
     ]
     usd = w3.eth.contract(address=MOCK_USD, abi=erc20_abi)
     call(usd, "mint", [me, 100_000 * 10**18], "mint_mockusd", gas=200_000)
 
-    operator_acct = None
-    op_path = os.path.join(BASE, "secrets", "operator-key.json")
-    if os.path.exists(op_path):
-        operator_acct = Account.from_key(json.load(open(op_path))["key"])
-    else:
-        operator_acct = Account.create()
-        with open(op_path, "w") as f:
-            json.dump({"address": operator_acct.address, "key": operator_acct.key.hex()}, f)
-    operator_addr = OPERATOR or operator_acct.address
-    if operator_addr.lower() == me.lower():
-        sys.exit("BLOCKED: operator must differ from creator")
-    if operator_addr.lower() != operator_acct.address.lower():
-        sys.exit("BLOCKED: VEIL_OPERATOR does not match secrets/operator-key.json; "
-                 "openEpoch is signed with that file and would fail after launch")
+    # operator_acct/operator_addr resolved in preflight above
     config = (
         "VeilVault Demo", "VEIL", META_CID, "0x" + SALT.hex(),
         TARGET, 1, 7, MOCK_USD, operator_addr,
@@ -298,9 +373,14 @@ def main():
     topic = keccak(b"VeilLauncherCreated(address,address,bytes32)").hex()
     launcher_addr = None
     for log in receipt.logs:
+        # Emitter must be our launcher factory: a same-topic log from any
+        # other contract (or a lying RPC) must not name the launcher.
+        if log.address.lower() != launcher_factory.address.lower():
+            continue
         if log.topics and log.topics[0].hex().removeprefix("0x") == topic:
             launcher_addr = Web3.to_checksum_address("0x" + log.topics[1].hex()[-40:])
-    assert launcher_addr, "launcher not found in logs"
+    if not launcher_addr:
+        sys.exit("FAILED: VeilLauncherCreated log from launcher factory not found in receipt")
     OUT["launcher"] = launcher_addr
     print(f"launcher={launcher_addr}")
 
@@ -312,11 +392,15 @@ def main():
     vault_addr, vault_factory_addr = portal.functions.getLaunchVault(token).call()
     OUT.update({"token": token, "pool": pool, "vault": vault_addr})
     print(f"token={token} pool={pool} vault={vault_addr}")
-    assert vault_factory_addr == vault_factory.address
+    if vault_factory_addr.lower() != vault_factory.address.lower():
+        sys.exit("FAILED: portal getLaunchVault factory != deployed vault factory")
+    if int(token, 16) == 0 or int(pool, 16) == 0 or int(vault_addr, 16) == 0:
+        sys.exit(f"FAILED: zero token/pool/vault after launch: {token} {pool} {vault_addr}")
     bought = launcher.functions.boughtTokens().call()
     OUT["bought_tokens_wei"] = str(bought)
     print(f"creator-buy custodied in launcher: {bought / 1e18:.6f} VEIL")
-    assert bought > 0, "creator buy did not land in launcher"
+    if bought <= 0:
+        sys.exit("FAILED: creator buy did not land in launcher")
     call(launcher, "claimContributor", [], "contributor_claim", gas=500_000)
 
     # Trade to generate tax, then dispatch into the vault.
@@ -349,6 +433,12 @@ def main():
             call(router, "swapExactTokensForTokensSupportingFeeOnTransferTokens",
                  [bal // 2, 0, [token, MOCK_USD], me, deadline], f"trade_sell_{i}", gas=1_000_000)
 
+    # Leave no live router allowance behind (exact approvals should be
+    # consumed, but a partial fill must not strand a spendable remainder).
+    for tok_contract, label in ((usd, "clear_router_usd_allowance"),
+                                (tax_token, "clear_router_token_allowance")):
+        if tok_contract.functions.allowance(me, V2_ROUTER).call() > 0:
+            call(tok_contract, "approve", [V2_ROUTER, 0], label, gas=200_000)
     proc = tax_token.functions.taxProcessor().call()
     OUT["tax_processor"] = proc
     proc_contract = w3.eth.contract(address=proc, abi=[
@@ -365,7 +455,8 @@ def main():
     revenue = vault.functions.unallocated().call()
     OUT["vault_revenue_wei"] = str(revenue)
     print(f"vault unallocated revenue={revenue / 1e18:.6f} MockUSD")
-    assert revenue > 0, "no tax revenue in vault"
+    if revenue <= 0:
+        sys.exit("FAILED: no tax revenue in vault")
 
     # Epoch over 16 ephemeral keys (demo: deployer-generated, labelled as such).
     # Operator key must be available on PC to open; claim after 1-day challenge
@@ -402,8 +493,7 @@ def main():
     # needs to recompute root and dataHash (tools/verify_datahash.py).
     # Legacy snake_case keys are kept for older local tooling; the
     # camelCase keys are the v1 format.
-    with open(os.path.join(BASE, "epoch-leaves.json"), "w") as f:
-        json.dump({"chainId": 97, "vault": vault_addr,
+    atomic_write_json(os.path.join(BASE, "epoch-leaves.json"), {"chainId": 97, "vault": vault_addr,
                    "epochId": epoch_id, "epoch_id": epoch_id,
                    "leafCount": len(leaves),
                    "leaves": ["0x" + x.hex() for x in leaves],
@@ -417,7 +507,7 @@ def main():
                            "not snapshot-qualified holders; dataHash uses the "
                            "unified veil-datahash-v1 definition (same as "
                            "tools/build_epoch.py), recompute with "
-                           "tools/verify_datahash.py"}, f, indent=2)
+                           "tools/verify_datahash.py"})
     denomination = next((d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17]
                          if d * 64 <= revenue), None)
     if denomination is None:
@@ -427,22 +517,25 @@ def main():
                 "epoch_root": "0x" + root.hex(), "epoch_data_hash": "0x" + data_hash.hex(),
                 "deployer": me, "chain_id": 97, "meta_cid": META_CID, "operator": operator_addr})
     print(f"epoch prepared id={epoch_id} denomination={denomination/1e18} MockUSD x16 leaves")
+    # Persist epoch fields BEFORE the operator-signed openEpoch: that tx
+    # does not pass through send(), so without this checkpoint a crash
+    # after broadcast left deploy-output.json with no epoch_id/root.
+    atomic_write_json(os.path.join(BASE, "deploy-output.json"), OUT)
     # Fund operator gas + open epoch as operator (separate key, on PC only).
     if w3.eth.get_balance(operator_addr) < 2 * 10**15:
         send({"to": operator_addr, "value": 2 * 10**15, "gas": 21000}, "fund_operator")
     op_nonce = w3.eth.get_transaction_count(operator_addr)
     tx = vault.functions.openEpoch(root, data_hash, denomination, 16).build_transaction(
         {"from": operator_addr, "gas": 500_000, "nonce": op_nonce, "chainId": 97,
-         "gasPrice": max(w3.eth.gas_price, 100_000_000)})
+         "gasPrice": capped_gas_price(w3)})
     signed = operator_acct.sign_transaction(tx)
     h = w3.eth.send_raw_transaction(signed.raw_transaction)
     receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
     OUT["open_epoch"] = {"tx": h.hex(), "gasUsed": receipt.gasUsed, "status": receipt.status}
     print(f"open_epoch tx={h.hex()} status={receipt.status}; claim after 1-day challenge")
-    assert receipt.status == 1
-
-    with open(os.path.join(BASE, "deploy-output.json"), "w") as f:
-        json.dump(OUT, f, indent=2)
+    atomic_write_json(os.path.join(BASE, "deploy-output.json"), OUT)
+    if receipt.status != 1:
+        sys.exit("FAILED: open_epoch reverted")
     print("DONE deploy-output.json written")
 
 

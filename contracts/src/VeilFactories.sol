@@ -66,9 +66,13 @@ contract VeilLauncherFactory {
         if (c.claimDays < 7 || c.claimDays > MAX_CLAIM_DAYS) revert DurationOutOfRange(c.claimDays); // BUG-HUNT-9 floor
         // BUG-HUNT-7: operator as quote token / either factory can never open
         // epochs; reject at creation, not at launch after the raise.
+        // BUG-HUNT-12A: same for either beacon (a beacon cannot call
+        // openEpoch; epochs would be dead until guardian rotates operator).
+        address pairedBeacon = address(VeilVaultFactory(pairedVaultFactory).beacon());
         if (
             c.operator == address(0) || c.operator == creator || c.operator == guardian || creator == guardian
                 || c.operator == address(this) || c.operator == pairedVaultFactory
+                || c.operator == address(beacon) || c.operator == pairedBeacon
                 || (c.quoteToken != address(0) && c.operator == c.quoteToken)
         ) revert InvalidData();
         _precheck(c);

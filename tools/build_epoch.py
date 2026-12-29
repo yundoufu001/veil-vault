@@ -38,6 +38,10 @@ demo-only definition). Anyone with the same input recomputes the same
 root and dataHash regardless of input ordering. Duplicate
 ephemeral/holder, duplicate snapshot rows, zero addresses and
 ephemeral == holder (claim calldata would name the holder) = hard error.
+Addresses are normalised to 0x-lowercase before every comparison
+(BUG-HUNT-12B: a bare 40-hex form previously bypassed duplicate-holder,
+zero-address, ephemeral==holder and shared-funder checks). leafCount
+must be within the contract bounds [16, 65536].
 Requires eth_hash (PC) or pysha3; falls back to a clear error, never SHA3.
 """
 import json
@@ -91,6 +95,35 @@ def merkle_root(leaves):
 
 
 ZERO = "0x" + "00" * 20
+MIN_LEAVES = 16
+MAX_LEAVES = 65536  # VeilVault.MAX_LEAVES (BUG-HUNT-11A); builder must not
+# publish an epoch the contract will reject at openEpoch.
+
+
+def norm_addr(a) -> str:
+    """Canonical 0x-lowercase address; rejects non-strings and bad hex."""
+    if not isinstance(a, str):
+        raise ValueError(f"address must be a string, got {type(a).__name__}")
+    return "0x" + addr_bytes(a.strip()).hex()
+
+
+def strict_int(v, name: str) -> int:
+    """JSON int only: bool/float/str are encoder bugs, never truncated."""
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ValueError(f"{name} must be a JSON integer, got {v!r}")
+    return v
+
+
+def strict_amount(v, name: str) -> int:
+    """Wei amount: JSON int or decimal string; float/bool/hex rejected
+    (float silently loses precision above 2^53)."""
+    if isinstance(v, bool):
+        raise ValueError(f"{name} must be an integer amount, got {v!r}")
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and v.isdigit():
+        return int(v)
+    raise ValueError(f"{name} must be an integer or decimal string, got {v!r}")
 
 # Unified dataHash definition (veil-datahash-v1, 2026-12-27). This is the
 # ONLY dataHash definition for both eligibility epochs (this builder) and
@@ -155,61 +188,82 @@ def compute_data_hash(epoch_id, leaves, rule_version) -> bytes:
 
 
 def build(inp: dict) -> dict:
-    threshold = int(inp["threshold"])
+    if not isinstance(inp, dict):
+        raise ValueError("input must be a JSON object")
+    for key in ("chainId", "vault", "epochId", "snapshotBlock", "threshold",
+                "ruleVersion", "holders", "ephemerals"):
+        if key not in inp:
+            raise ValueError(f"missing input field {key}")
+    chain_id = strict_int(inp["chainId"], "chainId")
+    epoch_id = strict_int(inp["epochId"], "epochId")
+    snapshot_block = strict_int(inp["snapshotBlock"], "snapshotBlock")
+    if chain_id <= 0 or epoch_id <= 0:
+        raise ValueError("chainId/epochId must be positive")
+    if snapshot_block < 0:
+        raise ValueError("snapshotBlock must be >= 0")
+    if not isinstance(inp["ruleVersion"], str) or not inp["ruleVersion"]:
+        raise ValueError("ruleVersion must be a non-empty string")
+    threshold = strict_amount(inp["threshold"], "threshold")
     if threshold <= 0:
         raise ValueError("threshold must be positive")
-    if int(inp["chainId"]) <= 0 or int(inp["epochId"]) <= 0:
-        raise ValueError("chainId/epochId must be positive")
-    if inp["vault"].lower() == ZERO:
+    vault = norm_addr(inp["vault"])
+    if vault == ZERO:
         raise ValueError("vault is the zero address")
-    addr_bytes(inp["vault"])  # validate hex/length early
+    if not isinstance(inp["holders"], list) or not isinstance(inp["ephemerals"], list):
+        raise ValueError("holders/ephemerals must be arrays")
     holders = {}
     for h in inp["holders"]:
-        a = h["address"].lower()
-        addr_bytes(a)
+        if not isinstance(h, dict) or "address" not in h or "twab" not in h:
+            raise ValueError(f"bad holder row {h!r}")
+        a = norm_addr(h["address"])
         if a == ZERO:
             raise ValueError("zero holder address in snapshot")
         if a in holders:
             raise ValueError(f"duplicate snapshot row for holder {a}")
-        if isinstance(h["twab"], bool) or int(h["twab"]) < 0:
+        twab = strict_amount(h["twab"], f"twab for holder {a}")
+        if twab < 0:
             raise ValueError(f"bad twab for holder {a}")
-        if h.get("funder"):
-            addr_bytes(h["funder"])  # BUG-HUNT-7: unvalidated funder strings
-        holders[a] = h
+        funder = norm_addr(h["funder"]) if h.get("funder") else ZERO
+        if "fresh" in h and not isinstance(h["fresh"], bool):
+            raise ValueError("fresh must be a boolean, not a truthy string")
+        holders[a] = {"address": a, "twab": twab, "funder": funder,
+                      "fresh": bool(h.get("fresh", False))}
     # Shared-funder fresh cluster exclusion (published standard v1):
     # >=3 fresh addresses sharing one funder are all excluded.
     funder_groups = {}
-    for h in inp["holders"]:
-        if "fresh" in h and not isinstance(h["fresh"], bool):
-            raise ValueError("fresh must be a boolean, not a truthy string")
-        if h.get("fresh") and h.get("funder") and h["funder"].lower() != ZERO:
-            funder_groups.setdefault(h["funder"].lower(), []).append(h["address"].lower())
+    for h in holders.values():
+        if h["fresh"] and h["funder"] != ZERO:
+            funder_groups.setdefault(h["funder"], []).append(h["address"])
     clustered = {a for group in funder_groups.values() if len(group) >= 3 for a in group}
 
     excluded = []
     seen_ephemeral = set()
     seen_holder = set()
     leaves = []
+    ephemerals_norm = []
     for e in inp["ephemerals"]:
-        holder = e["holder"].lower()
-        ephemeral = e["ephemeral"].lower()
+        if not isinstance(e, dict) or "holder" not in e or "ephemeral" not in e:
+            raise ValueError(f"bad ephemeral row {e!r}")
+        holder = norm_addr(e["holder"])
+        ephemeral = norm_addr(e["ephemeral"])
         if ephemeral in seen_ephemeral:
             raise ValueError(f"duplicate ephemeral {ephemeral}")
         if holder in seen_holder:
             raise ValueError(f"duplicate holder {holder} (1 leaf per holder)")
-        addr_bytes(ephemeral)
-        addr_bytes(holder)
         if ephemeral == ZERO or holder == ZERO:
             raise ValueError("zero ephemeral/holder address (claim would revert)")
         if ephemeral == holder:
             raise ValueError("ephemeral == holder: claim calldata would name the holder")
+        if ephemeral == vault:
+            raise ValueError("ephemeral == vault address (no key can sign for it)")
         seen_ephemeral.add(ephemeral)
         seen_holder.add(holder)
+        ephemerals_norm.append({"holder": holder, "ephemeral": ephemeral})
         h = holders.get(holder)
         reason = None
         if h is None:
             reason = "NOT_IN_SNAPSHOT"
-        elif int(h["twab"]) < threshold:
+        elif h["twab"] < threshold:
             reason = "BELOW_THRESHOLD"
         elif holder in clustered:
             reason = "SHARED_FUNDER_FRESH_CLUSTER"
@@ -219,43 +273,41 @@ def build(inp: dict) -> dict:
                 "reason": reason,
             })
             continue
-        leaves.append(leaf(inp["chainId"], inp["vault"], inp["epochId"], ephemeral))
-    if len(leaves) < 16:
-        raise ValueError(f"leafCount {len(leaves)} < MIN_LEAVES 16: do not open epoch, accumulate set")
+        leaves.append(leaf(chain_id, vault, epoch_id, ephemeral))
+    if len(leaves) < MIN_LEAVES:
+        raise ValueError(f"leafCount {len(leaves)} < MIN_LEAVES {MIN_LEAVES}: do not open epoch, accumulate set")
+    if len(leaves) > MAX_LEAVES:
+        raise ValueError(f"leafCount {len(leaves)} > MAX_LEAVES {MAX_LEAVES}: contract rejects at openEpoch, split into multiple epochs")
     leaves_sorted = sorted(leaves)
     excluded.sort(key=lambda x: (x["ephemeralHash"], x["reason"]))
     # Completeness: qualified holders who never submitted an ephemeral are
     # counted (not silently omitted); inputHash pins the full snapshot input
     # so the operator cannot quietly edit twab/funder after publishing.
-    submitted = {e["holder"].lower() for e in inp["ephemerals"]}
+    submitted = {e["holder"] for e in ephemerals_norm}
     qualified_no_ephemeral = sum(
         1 for a, h in holders.items()
-        if int(h["twab"]) >= threshold and a not in clustered and a not in submitted)
-    # BUG-HUNT-7: canonicalise every field (funder case, twab int-vs-string,
-    # fresh default) or the same snapshot hashes differently per encoder.
-    def canon_holder(h):
-        return {"address": h["address"].lower(), "twab": str(int(h["twab"])),
-                "funder": (h.get("funder") or ZERO).lower(),
-                "fresh": bool(h.get("fresh", False))}
-    # BUG-HUNT-10: inputHash must pin the full context, else the same hash
-    # can be replayed across vault/epoch/threshold/rule/snapshot.
+        if h["twab"] >= threshold and a not in clustered and a not in submitted)
+    # Canonicalise every field (address form/case, twab int-vs-string,
+    # fresh default, extra row keys dropped) or the same snapshot hashes
+    # differently per encoder (BUG-HUNT-7/12B).
     input_canonical = json.dumps(
-        {"chainId": int(inp["chainId"]), "vault": inp["vault"].lower(),
-         "epochId": int(inp["epochId"]), "threshold": str(threshold),
-         "ruleVersion": inp["ruleVersion"], "snapshotBlock": inp["snapshotBlock"],
-         "holders": sorted((canon_holder(h) for h in inp["holders"]),
+        {"chainId": chain_id, "vault": vault,
+         "epochId": epoch_id, "threshold": str(threshold),
+         "ruleVersion": inp["ruleVersion"], "snapshotBlock": snapshot_block,
+         "holders": sorted(
+            ({"address": h["address"], "twab": str(h["twab"]),
+              "funder": h["funder"], "fresh": h["fresh"]}
+             for h in holders.values()),
             key=lambda h: h["address"]),
-         "ephemerals": sorted(
-            ({**e, "holder": e["holder"].lower(), "ephemeral": e["ephemeral"].lower()}
-             for e in inp["ephemerals"]), key=lambda e: e["holder"])},
+         "ephemerals": sorted(ephemerals_norm, key=lambda e: e["holder"])},
         sort_keys=True, separators=(",", ":")).encode()
     out = {
         "ruleVersion": inp["ruleVersion"],
-        "snapshotBlock": inp["snapshotBlock"],
+        "snapshotBlock": snapshot_block,
         "threshold": str(threshold),
-        "chainId": int(inp["chainId"]),
-        "vault": inp["vault"].lower(),
-        "epochId": int(inp["epochId"]),
+        "chainId": chain_id,
+        "vault": vault,
+        "epochId": epoch_id,
         "inputHash": "0x" + keccak(input_canonical).hex(),
         "qualifiedNoEphemeral": qualified_no_ephemeral,
         "leafCount": len(leaves_sorted),
@@ -284,20 +336,38 @@ def proof_for(leaves_sorted, leaf_hash):
 
 
 if __name__ == "__main__":
-    inp = json.load(open(sys.argv[1]))
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: build_epoch.py input.json [private-proof-packages.json]")
+    with open(sys.argv[1], encoding="utf-8") as f:
+        inp = json.load(f)
     out = build(inp)
-    print(json.dumps(out, indent=2))
     if len(sys.argv) > 2:  # private per-holder proof packages, never publish
         leaves_sorted = [bytes.fromhex(x[2:]) for x in out["leaves"]]
         packages = {}
         for e in inp["ephemerals"]:
-            lh = leaf(inp["chainId"], inp["vault"], inp["epochId"], e["ephemeral"])
+            holder = norm_addr(e["holder"])
+            ephemeral = norm_addr(e["ephemeral"])
+            lh = leaf(out["chainId"], out["vault"], out["epochId"], ephemeral)
             if lh in leaves_sorted:
-                packages[e["holder"].lower()] = {
-                    "ephemeral": e["ephemeral"].lower(),
+                packages[holder] = {
+                    "ephemeral": ephemeral,
                     "proof": proof_for(leaves_sorted, lh),
                 }
-        # Holder->ephemeral mapping is the privacy-critical secret: 0600.
-        fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(packages, f, indent=2)
+        # Holder->ephemeral mapping is the privacy-critical secret: write
+        # atomically at 0600 (BUG-HUNT-12B: O_TRUNC on a pre-existing 0644
+        # file kept it world-readable, and a crash truncated the old file).
+        import tempfile
+        dest = os.path.abspath(sys.argv[2])
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".proof-pkg-")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(packages, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, dest)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+    print(json.dumps(out, indent=2))

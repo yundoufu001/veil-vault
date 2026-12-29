@@ -25,6 +25,7 @@ interface AtkVm {
     function addr(uint256) external returns (address);
     function etch(address, bytes calldata) external;
     function store(address, bytes32, bytes32) external;
+    function chainId(uint256) external;
 }
 AtkVm constant avm = AtkVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
@@ -98,6 +99,12 @@ contract AtkPortal {
     bool public reentrySucceeded;
     bool public hookToken;
     address public guardianHelper;
+    // BUG-HUNT-12A: simulate a Portal/pool that shortchanges the creator
+    // buy (ignoring minOutputAmount) to prove the launcher's own floor.
+    uint256 public boughtOverride;
+    bool public useBoughtOverride;
+    uint256 public lastMinOutput;
+    function setBoughtOverride(uint256 amount) external { boughtOverride = amount; useBoughtOverride = true; }
     function setGuardianHelper(address g) external { guardianHelper = g; }
 
     function setReenterMode(uint8 m) external { reenterMode = m; }
@@ -116,10 +123,11 @@ contract AtkPortal {
         r.createFloorUsdWad = 750 ether * p.totalSupply / p.poolToken;
         r.meetsCreateFloor = r.quoteUsdWad >= r.createFloorUsdWad;
     }
-    function launchTaxTokenV2(CreateTaxTokenParams calldata p, Distribution calldata d, CreatorBuyParams calldata)
+    function launchTaxTokenV2(CreateTaxTokenParams calldata p, Distribution calldata d, CreatorBuyParams calldata buy)
         external payable returns (address token, address pool)
     {
         launchCalls += 1;
+        lastMinOutput = buy.minOutputAmount;
         if (reenterMode == 1 && launchCalls == 1) {
             try VeilLauncher(payable(msg.sender)).launch() { reentrySucceeded = true; } catch {}
         } else if (reenterMode == 2 && launchCalls == 1) {
@@ -131,7 +139,10 @@ contract AtkPortal {
         AtkERC20 t = hookToken ? AtkERC20(address(new AtkHookERC20())) : new AtkERC20();
         token = address(t);
         pool = address(uint160(uint256(keccak256(abi.encode(p.salt, "pool", launchCalls)))));
-        if (p.creatorBuyQuote > 0) t.mint(msg.sender, p.totalSupply / 3);
+        if (p.creatorBuyQuote > 0) {
+            // Live v10 bought 449,436.796 / 1,000,000 supply (44.94%).
+            t.mint(msg.sender, useBoughtOverride ? boughtOverride : p.totalSupply * 449 / 1000);
+        }
         for (uint256 i = 0; i < p.feeConfigs.length; ++i) {
             if (p.feeConfigs[i].feeType == FeeSlotType.VAULT) {
                 FeeConfigVault memory v = abi.decode(p.feeConfigs[i].configData, (FeeConfigVault));
@@ -252,6 +263,7 @@ contract AtkWeirdERC20 {
     function setMode(uint8 m) external { mode = m; }
     function setBalanceReverts(bool b) external { balanceReverts = b; }
     function mint(address to, uint256 amount) external { balanceOfMap[to] += amount; }
+    function burn(address from, uint256 amount) external { balanceOfMap[from] -= amount; }
     function balanceOf(address a) external view returns (uint256) {
         require(!balanceReverts, "paused");
         return balanceOfMap[a];
@@ -1688,5 +1700,316 @@ contract VeilAttackTest {
         avm.prank(operator);
         vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1 ether, 16);
         require(vault.unallocated() == 48 ether, "budget 16 reserved from inflated pool");
+    }
+
+    // ---- BUG-HUNT-12A: creator-buy slippage floor ----
+    // poolQuote == creatorBuyQuote (half/half) into a pool seeded with the
+    // whole supply: constant-product output is ~50% of supply before the
+    // 10% buy tax, 44.94% live on v10. minOutputAmount was 0 and there was
+    // no boughtTokens check, so a shortchanged creator buy (pool/Portal/
+    // quote-hook fault) launched anyway and contributor allocations were
+    // dust while the raise was gone. Pre-fix this test FAILS: the dust
+    // launch succeeds. Post-fix the completing contribution reverts whole,
+    // prior contributions stay refundable.
+    function test_atk12_creatorBuyDustLaunchRevertsAndRefundPreserved() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("buyfloor12"), 3 ether)))));
+        avm.prank(alice);
+        launcher.contribute{value: 1 ether}();
+        portal.setBoughtOverride(100); // dust: 100 wei of token for half the raise
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.contribute{value: 2 ether}();
+        require(!launcher.launched() && launcher.raised() == 1 ether, "launch rolled back, raise intact");
+        // (portal.lastMinOutput also rolls back with the launch tx; the
+        // floor value is asserted on the successful launch below.)
+        avm.prank(creator);
+        launcher.cancel();
+        uint256 before = alice.balance;
+        avm.prank(alice);
+        launcher.refund();
+        require(alice.balance - before == 1 ether, "refund preserved after dust launch");
+    }
+
+    // ---- BUG-HUNT-12A: vault guardian == creator via factory rotation ----
+    // newLauncher rejects creator == guardian at creation, but the vault
+    // guardian is the VaultFactory guardian at launch time. Rotating the
+    // factory guardian onto a launcher's creator (propose + creator
+    // accepts) collapsed cancel+veto+rotateOperator into the creator for
+    // that launch; VeilVault.initialize never checked guardian against
+    // launcher.creator(). Pre-fix the launch succeeds with
+    // vault.guardian() == creator. Post-fix it reverts and refunds stand.
+    function test_atk12_vaultGuardianCannotBeCreatorAfterFactoryRotation() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("guardcreator12"), 3 ether)))));
+        avm.prank(alice);
+        launcher.contribute{value: 1 ether}();
+        avm.prank(guardian);
+        vaultFactory.rotateGuardian(creator);
+        avm.prank(creator);
+        vaultFactory.acceptGuardian();
+        require(vaultFactory.guardian() == creator, "factory guardian is creator");
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.contribute{value: 2 ether}();
+        require(!launcher.launched() && launcher.raised() == 1 ether, "collapsed launch rolled back");
+        avm.prank(creator);
+        launcher.cancel();
+        uint256 before = alice.balance;
+        avm.prank(alice);
+        launcher.refund();
+        require(alice.balance - before == 1 ether, "refund preserved");
+    }
+
+    // ---- BUG-HUNT-12A: operator == beacon bricks epochs at creation ----
+    // Role-collision matrix: operator was rejected as hub/factories/quote/
+    // creator/guardian/launcher, but not as either beacon. A beacon cannot
+    // call openEpoch, so epochs are dead until guardian rotates operator.
+    // Pre-fix both creations succeed.
+    function test_atk12_operatorCannotBeBeacon() public {
+        VeilConfig memory c = _config(keccak256("opbeacon12a"), 3 ether);
+        c.operator = address(launcherFactory.beacon());
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        c = _config(keccak256("opbeacon12b"), 3 ether);
+        c.operator = address(vaultFactory.beacon());
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+
+    // ---- BUG-HUNT-12A: minDenomination overflow on huge decimals ----
+    // decimals() is a uint8; 10 ** (d - 3) panics for d > 80, so
+    // minDenomination() and therefore openEpoch always revert with an
+    // arithmetic panic instead of the typed DenominationTooSmall. Cap the
+    // exponent at 77 (largest power of ten below 2^256).
+    function test_atk12_minDenominationHugeDecimalsNoOverflow() public {
+        AtkERC20 q = new AtkERC20();
+        q.setDecimals(255);
+        VeilVault vault = _directVault(address(q));
+        require(vault.minDenomination() == 1e77, "capped floor, no panic");
+        q.mint(address(vault), 100 ether);
+        avm.prank(operator);
+        avm.expectRevert();
+        vault.openEpoch(bytes32(uint256(1)), bytes32(uint256(2)), 1 ether, 16);
+    }
+
+    // ---- BUG-HUNT-12A: accounting conservation across every path ----
+    // Invariant: accounted + reserveShortfall == unallocated + reserved,
+    // where reserved sums denomination*(leafCount-claimedCount) over
+    // non-closed epochs; and accounted == real balance after each sync.
+    // Exercised through open/claim/veto/emergency-close/close plus a
+    // balance collapse (negative rebase) and recovery. Passes pre- and
+    // post-fix: this is the proof the invariant holds, not a bug demo.
+    function _assertConservation(VeilVault vault, AtkWeirdERC20 q) internal view {
+        uint256 reserved;
+        for (uint256 id = 1; id <= vault.epochCount(); ++id) {
+            (, , uint256 denom, uint256 leaves, uint256 claimed, , , bool closed) = vault.epochs(id);
+            if (!closed) reserved += denom * (leaves - claimed);
+        }
+        require(vault.accounted() + vault.reserveShortfall() == vault.unallocated() + reserved,
+            "accounted+shortfall == unallocated+reserved");
+        require(vault.accounted() == q.balanceOf(address(vault)), "accounted == balance");
+        require(vault.unallocated() <= vault.accounted(), "unallocated within accounted");
+    }
+    function test_atk12_conservationInvariantAcrossPaths() public {
+        AtkWeirdERC20 q = new AtkWeirdERC20();
+        VeilVault vault = _directVault(address(q));
+        q.mint(address(vault), 100 ether);
+        vault.sync();
+        _assertConservation(vault, q);
+        (bytes32 root1, bytes32[] memory proof0, address[] memory eph, uint256[] memory pks) =
+            _tree16(vault, 1, 0xC12A, 0);
+        avm.prank(operator);
+        vault.openEpoch(root1, keccak256("c12-1"), 1 ether, 16); // budget 16
+        _assertConservation(vault, q);
+        (,,,,, uint256 claimStart1, uint256 deadline1,) = vault.epochs(1);
+        avm.warp(claimStart1);
+        address stealth = address(0x57EC12);
+        vault.claim(1, eph[0], stealth, proof0, _sig(pks[0], vault, 1, stealth));
+        require(q.balanceOf(stealth) == 1 ether && vault.totalClaimed() == 1 ether, "claim paid");
+        _assertConservation(vault, q);
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(2)), keccak256("c12-2"), 1 ether, 16);
+        _assertConservation(vault, q);
+        avm.prank(guardian);
+        vault.vetoEpoch(2); // reserve returns, quota restored
+        _assertConservation(vault, q);
+        avm.warp(vault.challengeUntil()); // veto cooldown end
+        avm.prank(operator);
+        vault.openEpoch(bytes32(uint256(3)), keccak256("c12-3"), 0.5 ether, 16); // budget 8
+        _assertConservation(vault, q);
+        // Collapse: balance 99 -> 9 (negative rebase / confiscation).
+        q.burn(address(vault), 90 ether);
+        vault.sync();
+        require(vault.unallocated() == 0 && vault.reserveShortfall() == 14 ether, "shortfall booked");
+        _assertConservation(vault, q);
+        (,,,,, uint256 claimStart3,,) = vault.epochs(3);
+        avm.warp(claimStart3);
+        avm.prank(guardian);
+        vault.emergencyCloseEpoch(3); // returned 8 absorbed by shortfall 14 -> 6
+        require(vault.reserveShortfall() == 6 ether && vault.unallocated() == 0, "emergency absorption");
+        _assertConservation(vault, q);
+        // Recovery: +50, shortfall offset first, remainder to unallocated.
+        q.mint(address(vault), 50 ether);
+        vault.sync();
+        require(vault.reserveShortfall() == 0 && vault.unallocated() == 44 ether, "recovery offsets first");
+        _assertConservation(vault, q);
+        avm.warp(deadline1 + 1);
+        vault.closeEpoch(1); // unclaimed 15 returns
+        require(vault.unallocated() == 59 ether, "close returns reserve");
+        _assertConservation(vault, q);
+        require(q.balanceOf(address(vault)) == 59 ether, "100-1 claim-90 burn+50 recovery");
+    }
+
+    // ---- BUG-HUNT-12A: claim replay across vault / epoch / chain ----
+    // Leaf, nullifier and claim digest are domain-separated by
+    // (chainid, vault, epoch). Replaying proof+signature verbatim into
+    // another vault/epoch/chain must fail; a fresh per-vault authorization
+    // for the same ephemeral in a second vault still succeeds (separate
+    // eligibility, privacy link if keys are reused -- documented residual,
+    // no shared registry exists to prevent it).
+    function test_atk12_claimReplayCrossVaultEpoch() public {
+        (, VeilVault vaultA) = _launch(keccak256("replay12a"), 3 ether);
+        (, VeilVault vaultB) = _launch(keccak256("replay12b"), 3 ether);
+        (bool okA,) = address(vaultA).call{value: 20 ether}("");
+        (bool okB,) = address(vaultB).call{value: 20 ether}("");
+        require(okA && okB, "fund both");
+        (bytes32 rootA, bytes32[] memory proofA, address[] memory eph, uint256[] memory pks) =
+            _tree16(vaultA, 1, 0x12E9, 0);
+        (bytes32 rootB, bytes32[] memory proofB,,) = _tree16(vaultB, 1, 0x12E9, 0);
+        (, bytes32[] memory proofB1,,) = _tree16(vaultB, 1, 0x12E9, 1);
+        require(rootA != rootB, "vault domain separates roots");
+        avm.prank(operator);
+        vaultA.openEpoch(rootA, keccak256("ra"), 0.2 ether, 16);
+        avm.prank(operator);
+        vaultB.openEpoch(rootB, keccak256("rb"), 0.2 ether, 16);
+        (,,,,, uint256 claimStartA,,) = vaultA.epochs(1);
+        avm.warp(claimStartA);
+        address stealth1 = address(0x57ED01);
+        bytes memory sigA = _sig(pks[0], vaultA, 1, stealth1);
+        vaultA.claim(1, eph[0], stealth1, proofA, sigA);
+        require(stealth1.balance == 0.2 ether, "vault A claim paid");
+        // Verbatim replay into vault B: proof domain mismatch.
+        avm.expectRevert();
+        vaultB.claim(1, eph[0], stealth1, proofA, sigA);
+        // Fresh authorization in vault B for the same ephemeral: allowed
+        // (documented cross-vault key-reuse privacy residual).
+        address stealth2 = address(0x57ED02);
+        vaultB.claim(1, eph[0], stealth2, proofB, _sig(pks[0], vaultB, 1, stealth2));
+        require(stealth2.balance == 0.2 ether, "fresh per-vault claim paid");
+        // Cross-epoch replay in vault A: epoch-1 signature in epoch 2.
+        (bytes32 rootA2, bytes32[] memory proofA2,,) = _tree16(vaultA, 2, 0x12E9, 0);
+        avm.prank(operator);
+        vaultA.openEpoch(rootA2, keccak256("ra2"), 0.2 ether, 16);
+        (,,,,, uint256 claimStartA2,,) = vaultA.epochs(2);
+        avm.warp(claimStartA2);
+        address stealth3 = address(0x57ED03);
+        avm.expectRevert();
+        vaultA.claim(2, eph[0], stealth3, proofA2, sigA);
+        // Even a fresh epoch-2 signature is blocked: ephemeral one-time use.
+        bytes memory sigA2 = _sig(pks[0], vaultA, 2, stealth3);
+        avm.expectRevert();
+        vaultA.claim(2, eph[0], stealth3, proofA2, sigA2);
+        // proofB1 is exercised by the cross-chain test below (separate
+        // test: via_ir stack depth with both vaults' trees in one frame).
+        require(proofB1.length == 4, "proof depth");
+    }
+
+    function test_atk12_claimReplayCrossChain() public {
+        (, VeilVault vault) = _launch(keccak256("replay12c"), 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        (bytes32 root, bytes32[] memory proof, address[] memory eph, uint256[] memory pks) =
+            _tree16(vault, 1, 0x12E9, 1);
+        avm.prank(operator);
+        vault.openEpoch(root, keccak256("rc"), 0.2 ether, 16);
+        (,,,,, uint256 claimStart,,) = vault.epochs(1);
+        avm.warp(claimStart);
+        address stealth = address(0x57ED04);
+        bytes memory sig = _sig(pks[1], vault, 1, stealth);
+        // Literal, not a stored block.chainid: via_ir rematerialises it
+        // after the chainId cheatcode (same trap as block.timestamp, 11B).
+        require(block.chainid == 31337, "forge home chain");
+        avm.chainId(999999);
+        avm.expectRevert();
+        vault.claim(1, eph[1], stealth, proof, sig);
+        avm.chainId(31337);
+        vault.claim(1, eph[1], stealth, proof, sig);
+        require(stealth.balance == 0.2 ether, "home-chain claim paid");
+    }
+
+    // ---- BUG-HUNT-12A documented bound: contributor rounding dust ----
+    // Pro-rata floor division: sum of allocations <= boughtTokens and the
+    // locked remainder is < contributor count in token-wei. No sweep (a
+    // sweep recipient would be a new trust surface for <n wei).
+    function test_atk12_contributorRoundingDustBounded_documented() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("round12"), 3 ether)))));
+        avm.prank(alice);
+        launcher.contribute{value: 1 ether}();
+        avm.prank(creator);
+        launcher.contribute{value: 1 ether}();
+        avm.prank(operator);
+        launcher.contribute{value: 1 ether}(); // completes -> launch
+        require(launcher.launched(), "launched");
+        require(portal.lastMinOutput() == 400_000 ether, "minOutput floor sent to Portal");
+        uint256 bought = launcher.boughtTokens();
+        require(bought == 449_000 ether, "mock creator buy 44.9% of supply");
+        uint256 allocSum = launcher.contributorAllocation(alice)
+            + launcher.contributorAllocation(creator)
+            + launcher.contributorAllocation(operator);
+        require(allocSum <= bought && bought - allocSum < 3, "dust < contributor count (wei)");
+        avm.prank(alice);
+        launcher.claimContributor();
+        avm.prank(creator);
+        launcher.claimContributor();
+        avm.prank(operator);
+        launcher.claimContributor();
+        require(AtkERC20(launcher.token()).balanceOf(address(launcher)) == bought - allocSum,
+            "only rounding dust remains custodied");
+    }
+
+    // ---- BUG-HUNT-12A documented: factory rotation != instance rotation ----
+    // Rotating both factories leaves existing launcher/vault guardians on
+    // the old key (snapshot at creation). This is the runbook's missed-
+    // registry hazard, quantified: the new factory guardian cannot veto
+    // an existing vault's epoch; the old guardian still can.
+    function test_atk12_factoryRotationDoesNotRotateExistingInstances_documented() public {
+        (VeilLauncher launcher, VeilVault vault, uint256 epochId,,,) =
+            _fundedEpochWithLauncher(keccak256("rotfleet12"));
+        address newG = address(0xC0DE12);
+        avm.prank(guardian);
+        vaultFactory.rotateGuardian(newG);
+        avm.prank(newG);
+        vaultFactory.acceptGuardian();
+        avm.prank(guardian);
+        launcherFactory.rotateGuardian(newG);
+        avm.prank(newG);
+        launcherFactory.acceptGuardian();
+        require(vaultFactory.guardian() == newG && launcherFactory.guardian() == newG, "factories rotated");
+        require(vault.guardian() == guardian && launcher.guardian() == guardian,
+            "existing instances keep old guardian");
+        avm.prank(newG);
+        avm.expectRevert();
+        vault.vetoEpoch(epochId);
+        avm.prank(guardian);
+        vault.vetoEpoch(epochId); // old key still holds instance power
+    }
+    function _fundedEpochWithLauncher(bytes32 salt)
+        internal returns (VeilLauncher launcher, VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof0)
+    {
+        (launcher, vault) = _launch(salt, 3 ether);
+        (bool ok,) = address(vault).call{value: 20 ether}("");
+        require(ok, "fund");
+        epochId = 1;
+        bytes32 root;
+        (root, proof0, eph, pks) = _tree16(vault, epochId, 0xA11CE, 0);
+        avm.prank(operator);
+        vault.openEpoch(root, keccak256("leaf-list"), 0.2 ether, 16);
     }
 }

@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xb6Cdbb0952B1D9Ff1F1B630F98EB3FF7bce74665";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x1440C23549d3CA815DF3d1f4FC25F5aaae4d7777"];
+const EXPECTED_FACTORY_ADDRESS = "0x74d4b49a0bA0766b2Cdc18EfECAeA5DEe3BCDe47";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x9dad69c1953aeE1a299C936979cF220Cdf457777"];
 // manifest.json carries no vault address, so vault-vs-manifest cannot be
 // asserted from props; it is reported as unverified, never as verified.
 
@@ -151,7 +151,7 @@ export default function VeilVault(_props: VaultComponentProps) {
       ? t("states.noEpoch")
       : epoch.closed
         ? t("states.closed")
-        : epoch.claimedCount >= epoch.leafCount
+        : epoch.leafCount > 0n && epoch.claimedCount >= epoch.leafCount
           ? t("states.exhausted")
           : BigInt(nowSeconds) < epoch.claimStart
             ? t("states.challenge")
@@ -161,7 +161,12 @@ export default function VeilVault(_props: VaultComponentProps) {
   // claimsOpen is bound to the epochId in the form: claimEpoch is re-read
   // whenever epochIdInput changes (see effect below), and a stale read for
   // a different id counts as phase "none" so claim stays disabled.
-  const selectedEpochId = (() => { try { const v = BigInt(epochIdInput.trim()); return v > 0n ? v : null; } catch { return null; } })();
+  const selectedEpochId = (() => {
+    const raw = epochIdInput.trim();
+    if (!/^[0-9]+$/.test(raw)) return null; // BigInt() would accept 0x../+1
+    const v = BigInt(raw);
+    return v > 0n && v < 2n ** 256n ? v : null;
+  })();
   const claimPhase: EpochPhase =
     claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? phaseOf(claimEpoch.info, nowSeconds) : "none";
   const claimsOpen = isActionAvailableForPhase("claim", claimPhase);
@@ -181,7 +186,11 @@ export default function VeilVault(_props: VaultComponentProps) {
       quoteToken !== ZERO_ADDRESS
         ? await Promise.all([
             sdk.readContract<string>({ contract: "token", address: quoteToken, abi: erc20Abi, functionName: "symbol" }).catch(() => "quote"),
-            sdk.readContract<number>({ contract: "token", address: quoteToken, abi: erc20Abi, functionName: "decimals" }).catch(() => 18),
+            // No silent 18 fallback (BUG-HUNT-12B): wrong decimals
+            // mis-scale every displayed amount by 10^(18-d). A failed
+            // decimals read fails the whole load; stale/loading state
+            // is honest, a wrong amount is not.
+            sdk.readContract<number>({ contract: "token", address: quoteToken, abi: erc20Abi, functionName: "decimals" }),
           ])
         : ["BNB", 18];
     const epochTuple =
@@ -237,8 +246,8 @@ export default function VeilVault(_props: VaultComponentProps) {
   // so phase gating / claimsOpen always describe the epoch being claimed.
   useEffect(() => {
     if (selectedEpochId === null) { setClaimEpoch(null); return; }
-    const seq = ++claimEpochSeqRef.current;
     const read = () => {
+      const seq = ++claimEpochSeqRef.current;
       void sdk
         .readContract<EpochTuple>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "epochs", args: [selectedEpochId] })
         .then((tuple) => {
@@ -254,6 +263,13 @@ export default function VeilVault(_props: VaultComponentProps) {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [epochIdInput, context.vaultAddress, sdk, sdk.refetchNonce]);
+
+  // A host-side vault/chain switch must not inherit a confirmation (or a
+  // pasted signature) made for the previous vault's digest.
+  useEffect(() => {
+    setPreviewConfirmed(false);
+    setSignature("");
+  }, [context.vaultAddress, context.chainId]);
 
   const stealthValid = isValidAddress(stealth.trim()) && stealth.trim() !== ZERO_ADDRESS;
   const ephemeralValid = isValidAddress(ephemeral.trim()) && ephemeral.trim() !== ZERO_ADDRESS;
@@ -327,7 +343,10 @@ export default function VeilVault(_props: VaultComponentProps) {
       try {
         await task();
         setTxState("success");
-        await loadData();
+        // Refresh is best-effort: if it throws, the tx still landed.
+        // Reporting "failed" here invites a retry claim that reverts
+        // (ephemeral reused) and burns gas (BUG-HUNT-12B).
+        await loadData().catch(() => undefined);
       } catch (nextError) {
         setTxState("failed");
         setError(
@@ -389,7 +408,7 @@ export default function VeilVault(_props: VaultComponentProps) {
     // Freshness guard the contract cannot do: it does not know the holder's
     // wallet, this UI does. Stealth/ephemeral equal to the connected wallet
     // (or a known role/vault/token address) links the claim with certainty.
-    const linked = [context.userAddress, snapshot?.operator, snapshot?.guardian, context.vaultAddress, context.tokenAddress]
+    const linked = [context.userAddress, snapshot?.operator, snapshot?.guardian, context.vaultAddress, context.tokenAddress, context.factoryAddress, snapshot?.quoteToken]
       .filter(Boolean)
       .map((a) => String(a).toLowerCase());
     if (linked.includes(ephemeral.trim().toLowerCase()) || ephemeral.trim().toLowerCase() === stealth.trim().toLowerCase()) {
@@ -647,6 +666,8 @@ export default function VeilVault(_props: VaultComponentProps) {
                     [t("preview.epochId"), selectedEpochId !== null ? selectedEpochId.toString() : "-"],
                     [t("preview.stealth"), stealthValid ? stealth.trim() : "-"],
                     [t("preview.ephemeral"), ephemeralValid ? ephemeral.trim() : "-"],
+                    [t("labels.denomination"), claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? `${formatTokenAmount(claimEpoch.info.denomination, quoteDecimals, 6)} ${quoteSymbol}` : "-"],
+                    [t("labels.deadline"), claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? formatDateTime(claimEpoch.info.deadline) : "-"],
                     [t("preview.digest"), localDigest ?? t("preview.digestPending")],
                   ].map(([label, value]) => (
                     <div key={label} className="flex min-w-0 flex-wrap gap-x-2">

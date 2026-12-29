@@ -34,6 +34,14 @@ struct VeilConfig {
 ///         Missed target or creator/guardian cancellation refunds in full.
 contract VeilLauncher {
     uint256 public constant TOTAL_SUPPLY = 1_000_000 ether;
+    // BUG-HUNT-12A: creator-buy output floor. poolQuote == creatorBuyQuote
+    // (half/half raise) into a pool seeded with the whole supply, so the
+    // constant-product output is ~50% of supply before the 10% buy tax and
+    // 44.94% live on v10 (449,436.796 / 1,000,000). 40% is an ~11%
+    // slippage tolerance under the live figure; below it the launch
+    // reverts whole and contributions stay refundable instead of
+    // contributors receiving dust allocations for half the raise.
+    uint256 public constant MIN_CREATOR_BUY = 400_000 ether;
     uint16 public constant VAULT_SLOT_BPS = 9000;
     uint16 public constant BUY_TAX_BPS = 1000;
     uint16 public constant SELL_TAX_BPS = 1000;
@@ -96,6 +104,7 @@ contract VeilLauncher {
     error NotLaunched();
     error AlreadyClaimed();
     error ReentrantCall();
+    error CreatorBuyTooSmall(uint256 bought, uint256 minimum);
 
     /// @dev Shared-state mutex: hook-bearing quote/tax tokens and Portal
     ///      callbacks must not re-enter any state-changing entry point while
@@ -313,7 +322,7 @@ contract VeilLauncher {
         dist.amount = 0;
         dist.configData = "";
         CreatorBuyParams memory buy;
-        buy.minOutputAmount = 0;
+        buy.minOutputAmount = MIN_CREATOR_BUY; // BUG-HUNT-12A: was 0 (no slippage floor)
         buy.permitData = "";
 
         launching = true;
@@ -332,6 +341,11 @@ contract VeilLauncher {
         token = token_;
         pool = pool_;
         boughtTokens = IERC20(token_).balanceOf(address(this));
+        // BUG-HUNT-12A: do not rely on the Portal honouring
+        // minOutputAmount alone. A shortchanged creator buy reverts the
+        // whole launch transaction (token/vault creation included), so
+        // contributions remain refundable on cancel/deadline.
+        if (boughtTokens < MIN_CREATOR_BUY) revert CreatorBuyTooSmall(boughtTokens, MIN_CREATOR_BUY);
         emit Launched(token_, pool_, boughtTokens);
     }
 

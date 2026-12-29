@@ -162,6 +162,13 @@ contract VeilVault {
         operator = operator_;
         guardian = guardian_;
         claimWindow = claimWindow_;
+        // BUG-HUNT-12A: the vault guardian is the VaultFactory guardian at
+        // launch time, which may have rotated since the launcher was
+        // created. Reject operator/guardian colliding with the launcher's
+        // creator/hub/vaultFactory (guardian == creator collapses
+        // cancel+veto+rotateOperator into the creator). Reverting here
+        // rolls back the whole launch; contributions stay refundable.
+        if (_isSeparatedParty(operator_) || _isSeparatedParty(guardian_)) revert InvalidEpochParams();
     }
 
     receive() external payable {}
@@ -239,7 +246,14 @@ contract VeilVault {
     function minDenomination() public view returns (uint256) {
         if (quoteToken == address(0)) return 1e15; // 0.001 BNB (18 decimals)
         try IERC20(quoteToken).decimals() returns (uint8 d) {
-            return d >= 3 ? 10 ** uint256(d - 3) : 1;
+            // BUG-HUNT-12A: decimals is a uint8; 10 ** (d - 3) panics for
+            // d > 80, bricking openEpoch with an arithmetic panic instead
+            // of DenominationTooSmall. Cap at 10^77 (largest power of ten
+            // below 2^256); above that no standard denomination can meet
+            // the floor anyway.
+            if (d < 3) return 1;
+            uint256 exp = uint256(d - 3);
+            return 10 ** (exp > 77 ? 77 : exp);
         } catch {
             return 1; // nonstandard quote without decimals(): raw units
         }
