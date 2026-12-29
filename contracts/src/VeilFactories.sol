@@ -42,7 +42,10 @@ contract VeilLauncherFactory {
     error BelowCreationFloor(uint256 quoteUsdWad, uint256 createFloorUsdWad);
 
     constructor(address hub_, address guardian_, address pairedVaultFactory_) {
-        if (hub_ == address(0) || guardian_ == address(0) || pairedVaultFactory_ == address(0)) revert ZeroAddress();
+        // BUG-HUNT-15A: guardian in the precompile range (<0x100) can
+        // never call upgrade/rotate -- the beacon upgrade authority
+        // would be bricked at deployment with no recovery path.
+        if (hub_ < address(0x100) || guardian_ < address(0x100) || pairedVaultFactory_ < address(0x100)) revert ZeroAddress();
         if (guardian_ == hub_ || guardian_ == pairedVaultFactory_ || guardian_ == address(this) || hub_ == pairedVaultFactory_) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
@@ -70,7 +73,8 @@ contract VeilLauncherFactory {
         // openEpoch; epochs would be dead until guardian rotates operator).
         address pairedBeacon = address(VeilVaultFactory(pairedVaultFactory).beacon());
         if (
-            c.operator == address(0) || c.operator == creator || c.operator == guardian || creator == guardian
+            c.operator < address(0x100) || creator < address(0x100) // 15A precompile roles
+                || c.operator == address(0) || c.operator == creator || c.operator == guardian || creator == guardian
                 || c.operator == address(this) || c.operator == pairedVaultFactory
                 || c.operator == address(beacon) || c.operator == pairedBeacon
                 || (c.quoteToken != address(0) && c.operator == c.quoteToken)
@@ -104,7 +108,8 @@ contract VeilLauncherFactory {
     function rotateGuardian(address newGuardian) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
         if (
-            newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
+            newGuardian < address(0x100) // 15A: pending guardian there can never accept
+                || newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
                 || newGuardian == pairedVaultFactory || newGuardian == address(this)
                 || newGuardian == address(beacon)
         ) revert InvalidData();
@@ -123,6 +128,7 @@ contract VeilLauncherFactory {
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
+        if (pendingGuardian < address(0x100)) revert InvalidData(); // 15A recheck
         if (block.timestamp > pendingGuardianExpiry) revert InvalidData();
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
@@ -203,7 +209,7 @@ contract VeilVaultFactory {
     error UnexpectedDistribution();
 
     constructor(address hub_, address guardian_, address launcherFactory_) {
-        if (hub_ == address(0) || guardian_ == address(0) || launcherFactory_ == address(0)) revert ZeroAddress();
+        if (hub_ < address(0x100) || guardian_ < address(0x100) || launcherFactory_ < address(0x100)) revert ZeroAddress(); // 15A, see above
         if (guardian_ == hub_ || guardian_ == launcherFactory_ || guardian_ == address(this) || hub_ == launcherFactory_) revert ZeroAddress();
         hub = hub_;
         guardian = guardian_;
@@ -223,7 +229,7 @@ contract VeilVaultFactory {
         returns (address vault)
     {
         if (msg.sender != hub) revert NotHub(msg.sender);
-        if (token == address(0) || creator == address(0)) revert ZeroAddress();
+        if (token < address(0x100) || creator < address(0x100)) revert ZeroAddress(); // 15A
         if (launchKind != 0) revert UnsupportedLaunchKind(launchKind);
         (CreateTaxTokenParams memory p, Distribution memory d) =
             abi.decode(launchParams, (CreateTaxTokenParams, Distribution));
@@ -254,7 +260,7 @@ contract VeilVaultFactory {
         if (namedLauncher != creator) revert VaultDataLauncherMismatch(creator, namedLauncher);
         // Form offers select 7/14/30/90; direct callers may use any whole
         // day count in [7, 90] (same superset pattern as saleDays).
-        if (operator == address(0) || operator == guardian || operator == creator || claimDays < 7 || claimDays > 90) revert InvalidVaultData();
+        if (operator < address(0x100) || operator == address(0) || operator == guardian || operator == creator || claimDays < 7 || claimDays > 90) revert InvalidVaultData(); // 15A
         uint256 claimWindow = uint256(claimDays) * 1 days;
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));
@@ -268,7 +274,8 @@ contract VeilVaultFactory {
     function rotateGuardian(address newGuardian) external {
         if (msg.sender != guardian) revert NotGuardian(msg.sender);
         if (
-            newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
+            newGuardian < address(0x100) // 15A: pending guardian there can never accept
+                || newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
                 || newGuardian == launcherFactory || newGuardian == address(this)
                 || newGuardian == address(beacon)
         ) revert InvalidVaultData();
@@ -287,6 +294,7 @@ contract VeilVaultFactory {
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
+        if (pendingGuardian < address(0x100)) revert InvalidVaultData(); // 15A recheck
         if (block.timestamp > pendingGuardianExpiry) revert InvalidVaultData();
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;

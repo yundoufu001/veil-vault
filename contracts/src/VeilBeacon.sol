@@ -34,7 +34,9 @@ contract VeilBeacon {
     error LayoutMismatch();
 
     constructor(address implementation_, address owner_, bytes32 expectedKind_) {
-        if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
+        // BUG-HUNT-15A: owner in the precompile range can never call
+        // upgradeTo; the beacon would be frozen at deployment.
+        if (implementation_ == address(0) || owner_ < address(0x100)) revert ZeroAddress();
         if (implementation_.code.length == 0) revert NotContract();
         // Cross-kind upgrade (vault impl into launcher beacon or vice versa)
         // reinterprets proxy storage and can open an initialize takeover

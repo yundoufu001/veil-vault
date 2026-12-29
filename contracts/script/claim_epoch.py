@@ -47,6 +47,27 @@ def atomic_write_json(path, obj, mode=0o600):
         raise
 
 
+def freshness_reasons(code_len, nonce, native_balance, token_balances):
+    """BUG-HUNT-15B: marking/history reasons for a stealth or ephemeral.
+
+    Native balance/nonce/code alone miss ERC20 dust marking: 1 wei of the
+    quote (or tax) token sent to a leaked stealth address leaves nonce 0,
+    native balance 0 and no code, yet the claim landing there links it to
+    whoever marked it. Token balances are therefore part of freshness.
+    Empty list = fresh."""
+    reasons = []
+    if code_len:
+        reasons.append(f"code_len={code_len}")
+    if nonce:
+        reasons.append(f"nonce={nonce}")
+    if native_balance:
+        reasons.append(f"native_balance={native_balance}")
+    for bal in token_balances:
+        if bal:
+            reasons.append(f"token_balance={bal}")
+    return reasons
+
+
 def norm_addr(a, what):
     if not isinstance(a, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", a.strip()):
         sys.exit(f"BLOCKED: {what} is not a 0x address: {a!r}")
@@ -169,31 +190,55 @@ def main():
         sys.exit("BLOCKED: stealth already claimed on-chain. Do NOT delete "
                  f"{stealth_path}: it may hold claimed funds. Check its balance; "
                  "for a further claim use a new epoch/vault stealth file.")
-    # BUG-HUNT-13B: stealth/ephemeral freshness gate before signing.
-    # On-chain, code-bearing stealth/ephemeral now reverts (sweeper
-    # delegate), but dust-marking (1 wei to a stealth address seen in a
-    # dry-run log / mempool) cannot be rejected on-chain without turning
-    # marking into claim DoS. Check history here instead: a marked
-    # stealth is rotated by renaming its key file (never deleting it --
-    # it may hold the dust) and re-running for a fresh address.
-    eph_code = w3.eth.get_code(eph.address)
-    if len(eph_code) != 0:
-        sys.exit("BLOCKED: ephemeral address carries code (EIP-7702 delegation "
-                 "or contract); undelegate it or use another ephemeral -- "
-                 "the vault rejects code-bearing ephemerals")
-    stealth_code = w3.eth.get_code(stealth.address)
-    stealth_nonce = w3.eth.get_transaction_count(stealth.address)
-    stealth_balance = w3.eth.get_balance(stealth.address)
-    if len(stealth_code) != 0:
-        sys.exit("BLOCKED: stealth address carries code (EIP-7702 delegation "
-                 "or contract); a sweeper delegate would forward the "
-                 "denomination in the claim tx. Undelegate, or rename "
-                 f"{stealth_path} aside (do not delete) and re-run")
-    if (stealth_nonce != 0 or stealth_balance != 0) and "--allow-marked-stealth" not in sys.argv:
-        sys.exit(f"BLOCKED: stealth address is not fresh (nonce={stealth_nonce} "
-                 f"balance={stealth_balance} wei): it may be dust-marked / "
-                 "previously used and claiming to it links the claim. "
-                 f"Rename {stealth_path} aside (do not delete; it may hold "
+    # BUG-HUNT-13B/15B: stealth/ephemeral freshness gate before signing.
+    # On-chain, code-bearing stealth/ephemeral reverts (sweeper delegate),
+    # but dust-marking cannot be rejected on-chain without turning marking
+    # into claim DoS, so history is checked here. 15B: the check covers
+    # ERC20 quote/tax-token dust (native-only checks missed it: 1 wei of
+    # quote token marks a leaked stealth with nonce/native/code all
+    # clean) and the ephemeral's own history (an ephemeral funded from
+    # the holder wallet names its funder once claim calldata reveals it).
+    erc20_abi = [{"name": "balanceOf", "type": "function", "stateMutability": "view",
+                  "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]}]
+
+    def token_balances(addr):
+        bals = []
+        for getter in ("quoteToken", "taxToken"):
+            try:
+                token = getattr(vault.functions, getter)().call()
+            except Exception as exc:
+                sys.exit(f"BLOCKED: cannot read vault {getter} for freshness check: {exc}")
+            if int(token, 16) == 0:
+                continue
+            try:
+                bals.append(w3.eth.contract(address=token, abi=erc20_abi)
+                            .functions.balanceOf(addr).call())
+            except Exception as exc:
+                sys.exit(f"BLOCKED: cannot read {getter} balanceOf({addr}) "
+                         f"for freshness check: {exc}")
+        return bals
+
+    eph_reasons = freshness_reasons(
+        len(w3.eth.get_code(eph.address)),
+        w3.eth.get_transaction_count(eph.address),
+        w3.eth.get_balance(eph.address),
+        token_balances(eph.address))
+    if eph_reasons and "--allow-marked-ephemeral" not in sys.argv:
+        sys.exit(f"BLOCKED: ephemeral address is not fresh ({', '.join(eph_reasons)}): "
+                 "code-bearing ephemerals revert on-chain, and a funded/used "
+                 "ephemeral links the claim to its funding history. Use a "
+                 "fresh ephemeral, or pass --allow-marked-ephemeral to "
+                 "accept the link")
+    stealth_reasons = freshness_reasons(
+        len(w3.eth.get_code(stealth.address)),
+        w3.eth.get_transaction_count(stealth.address),
+        w3.eth.get_balance(stealth.address),
+        token_balances(stealth.address))
+    if stealth_reasons and "--allow-marked-stealth" not in sys.argv:
+        sys.exit(f"BLOCKED: stealth address is not fresh ({', '.join(stealth_reasons)}): "
+                 "it may be dust-marked (native or ERC20) / previously used "
+                 "and claiming to it links the claim. Rename "
+                 f"{stealth_path} aside (do not delete; it may hold "
                  "funds) and re-run for a fresh stealth, or pass "
                  "--allow-marked-stealth to accept the link")
     print(f"ephemeral={eph.address} stealth={stealth.address} proof_len={len(proof)}")

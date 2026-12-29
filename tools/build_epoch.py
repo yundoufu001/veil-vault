@@ -38,6 +38,14 @@ demo-only definition). Anyone with the same input recomputes the same
 root and dataHash regardless of input ordering. Duplicate
 ephemeral/holder, duplicate snapshot rows, zero addresses and
 ephemeral == holder (claim calldata would name the holder) = hard error.
+BUG-HUNT-15C: unclaimable leaves are hard errors too -- an ephemeral in
+the precompile range (<0x100, no key can sign) or listed in the optional
+"reservedAddresses" input (operator/guardian/launcher/token/quote/
+factories/beacons; claim() reverts StealthNotFresh for role ephemerals)
+previously counted toward leafCount/the anonymity set while being unable
+to ever claim, padding the set and locking its budget share. The
+reserved list is published in the output and pinned by inputHash; the
+operator must populate it from the live deployment every epoch.
 Addresses are normalised to 0x-lowercase before every comparison
 (BUG-HUNT-12B: a bare 40-hex form previously bypassed duplicate-holder,
 zero-address, ephemeral==holder and shared-funder checks). leafCount
@@ -236,6 +244,12 @@ def build(inp: dict) -> dict:
             funder_groups.setdefault(h["funder"], []).append(h["address"])
     clustered = {a for group in funder_groups.values() if len(group) >= 3 for a in group}
 
+    reserved_raw = inp.get("reservedAddresses", [])
+    if not isinstance(reserved_raw, list):
+        raise ValueError("reservedAddresses must be an array")
+    reserved = sorted({norm_addr(a) for a in reserved_raw})
+    if vault in reserved:
+        pass  # vault is already rejected as ephemeral below; listing it is fine
     excluded = []
     seen_ephemeral = set()
     seen_holder = set()
@@ -256,6 +270,16 @@ def build(inp: dict) -> dict:
             raise ValueError("ephemeral == holder: claim calldata would name the holder")
         if ephemeral == vault:
             raise ValueError("ephemeral == vault address (no key can sign for it)")
+        if int(ephemeral, 16) < 0x100:
+            raise ValueError(
+                f"ephemeral {ephemeral} is in the precompile range (<0x100): "
+                "no key can sign for it, the leaf could never claim "
+                "(unclaimable-leaf padding)")
+        if ephemeral in reserved:
+            raise ValueError(
+                f"ephemeral {ephemeral} is a reserved role address: claim() "
+                "reverts for role ephemerals, the leaf could never claim "
+                "(unclaimable-leaf padding)")
         seen_ephemeral.add(ephemeral)
         seen_holder.add(holder)
         ephemerals_norm.append({"holder": holder, "ephemeral": ephemeral})
@@ -299,7 +323,8 @@ def build(inp: dict) -> dict:
               "funder": h["funder"], "fresh": h["fresh"]}
              for h in holders.values()),
             key=lambda h: h["address"]),
-         "ephemerals": sorted(ephemerals_norm, key=lambda e: e["holder"])},
+         "ephemerals": sorted(ephemerals_norm, key=lambda e: e["holder"]),
+         "reservedAddresses": reserved},
         sort_keys=True, separators=(",", ":")).encode()
     out = {
         "ruleVersion": inp["ruleVersion"],
@@ -314,6 +339,7 @@ def build(inp: dict) -> dict:
         "leaves": ["0x" + x.hex() for x in leaves_sorted],
         "root": "0x" + merkle_root(leaves_sorted).hex(),
         "excluded": excluded,
+        "reservedAddresses": reserved,
         "dataHashDefinition": DATA_HASH_DEFINITION,
     }
     out["dataHash"] = "0x" + compute_data_hash(

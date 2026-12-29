@@ -145,8 +145,14 @@ contract VeilVault {
         // in this system that cannot act: guardian == launcher/vault means
         // veto+rotation can never be called (launcher has no such function),
         // operator == vault/token means epochs can never open.
+        // BUG-HUNT-15A: precompile/system range (<0x100, EIP-1352; BSC
+        // Jenner/Hooke added 0x70-0x72) can never originate a call, so a
+        // role there is bricked (guardian) or dead (operator/creator).
         if (
-            operator_ == guardian_ || operator_ == launcher_ || guardian_ == launcher_
+            operator_ < address(0x100) || guardian_ < address(0x100)
+                || launcher_ < address(0x100) || taxToken_ < address(0x100)
+                || (quoteToken_ != address(0) && quoteToken_ < address(0x100))
+                || operator_ == guardian_ || operator_ == launcher_ || guardian_ == launcher_
                 || operator_ == address(this) || guardian_ == address(this)
                 || operator_ == taxToken_ || operator_ == quoteToken_
                 || guardian_ == taxToken_ || guardian_ == quoteToken_
@@ -511,7 +517,8 @@ contract VeilVault {
         // An ephemeral that IS a known role/token address names that party in
         // claim calldata with certainty (builder laziness or key recycling).
         if (
-            ephemeral == operator || ephemeral == guardian || _isActivePendingGuardian(ephemeral)
+            ephemeral < address(0x100) // 15A: precompile ephemeral can never sign
+                || ephemeral == operator || ephemeral == guardian || _isActivePendingGuardian(ephemeral)
                 || _isSeparatedParty(ephemeral)
                 || ephemeral.code.length != 0 // 13B: delegated/contract ephemeral is a known smart account, not a one-time key
         ) revert StealthNotFresh();
@@ -617,7 +624,8 @@ contract VeilVault {
     function rotateOperator(address newOperator) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (
-            newOperator == guardian || newOperator == operator || _isSeparatedParty(newOperator)
+            newOperator < address(0x100) // 15A: one-step rotation to a precompile kills epochs
+                || newOperator == guardian || newOperator == operator || _isSeparatedParty(newOperator)
                 // BUG-HUNT-7: rotating operator onto the pending guardian would
                 // let acceptGuardian() collapse operator==guardian afterwards.
                 || _isActivePendingGuardian(newOperator)
@@ -644,7 +652,8 @@ contract VeilVault {
     function rotateGuardian(address newGuardian) external nonReentrant {
         if (msg.sender != guardian) revert NotGuardian();
         if (
-            newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)
+            newGuardian < address(0x100) // 15A: pending guardian there can never accept
+                || newGuardian == operator || newGuardian == guardian || _isSeparatedParty(newGuardian)
                 || stealthClaimed[newGuardian] || ephemeralClaimed[newGuardian] // BUG-HUNT-11B
         ) {
             revert InvalidEpochParams();
@@ -670,7 +679,8 @@ contract VeilVault {
         // Recheck at accept time: roles may have rotated since the proposal
         // (BUG-HUNT-7 operator==guardian collapse via pending guardian).
         if (
-            pendingGuardian == operator || _isSeparatedParty(pendingGuardian)
+            pendingGuardian < address(0x100) // 15A: recheck (pre-upgrade proposal)
+                || pendingGuardian == operator || _isSeparatedParty(pendingGuardian)
                 || stealthClaimed[pendingGuardian] || ephemeralClaimed[pendingGuardian] // BUG-HUNT-11B
         ) {
             revert InvalidEpochParams();

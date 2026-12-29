@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0x3cc440Db7cA657910312463a10536Cab17707D25";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x735F836AFde1419183Dc5E6650403dBfedF57777"];
+const EXPECTED_FACTORY_ADDRESS = "0x407e0b76c8fe5B0a55c48e810245E1468Eb8874F";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0xbC882Ec3F6F554fA0f273E48576d18ee6E8f7777"];
 // manifest.json carries no vault address, so vault-vs-manifest cannot be
 // asserted from props; it is reported as unverified, never as verified.
 

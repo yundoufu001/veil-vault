@@ -127,8 +127,14 @@ contract VeilLauncher {
         if (hub_ == address(0) || creator_ == address(0) || guardian_ == address(0) || vaultFactory_ == address(0)) revert InvalidConfig();
         // Role separation: creator == guardian collapses cancel+veto+upgrade
         // into one party; operator as hub/factory/launcher can never open epochs.
+        // BUG-HUNT-15A: precompile/system range (<0x100, EIP-1352; BSC
+        // Jenner/Hooke added 0x70-0x72) can never originate a call, so a
+        // role there is bricked (guardian) or dead (operator/creator).
         if (
-            c.operator == address(0) || c.operator == creator_ || c.operator == guardian_
+            hub_ < address(0x100) || creator_ < address(0x100) || guardian_ < address(0x100)
+                || vaultFactory_ < address(0x100) || c.operator < address(0x100)
+                || (c.quoteToken != address(0) && c.quoteToken < address(0x100))
+                || c.operator == address(0) || c.operator == creator_ || c.operator == guardian_
                 || creator_ == guardian_ || c.operator == hub_ || c.operator == vaultFactory_
                 || c.operator == address(this)
                 // BUG-HUNT-7: operator == quoteToken only failed in
@@ -416,7 +422,8 @@ contract VeilLauncher {
     function rotateGuardian(address newGuardian) external nonReentrant {
         if (msg.sender != guardian) revert NotCreatorOrGuardian();
         if (
-            newGuardian == address(0) || newGuardian == guardian || newGuardian == creator
+            newGuardian < address(0x100) // 15A: pending guardian there can never accept
+                || newGuardian == address(0) || newGuardian == guardian || newGuardian == creator
                 || newGuardian == operator || newGuardian == hub || newGuardian == vaultFactory
                 || newGuardian == address(this) || (quoteToken != address(0) && newGuardian == quoteToken)
         ) revert InvalidConfig();
@@ -436,7 +443,7 @@ contract VeilLauncher {
     function acceptGuardian() external nonReentrant {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotCreatorOrGuardian();
         if (block.timestamp > pendingGuardianExpiry) revert InvalidConfig();
-        if (pendingGuardian == creator || pendingGuardian == operator) revert InvalidConfig();
+        if (pendingGuardian < address(0x100) || pendingGuardian == creator || pendingGuardian == operator) revert InvalidConfig(); // 15A recheck
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
         pendingGuardian = address(0);

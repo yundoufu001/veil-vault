@@ -2275,6 +2275,54 @@ contract VeilAttackTest {
         require(openGas < 350_000, "openEpoch gas bound after 40 epochs");
     }
 
+    // ---- BUG-HUNT-15A: chain evolution / precompile-range role addresses ----
+    // BSC Jenner (2026-12-08) added a millisecond-timestamp precompile at
+    // 0x70; Hooke (Chapel 2026-12-21) adds ML-DSA/SLH-DSA verify at
+    // 0x71/0x72. EIP-1352 reserves 0x00-0xff for precompiles/system: no
+    // key controls them and they cannot originate calls, so a guardian
+    // there can never veto/rotate/upgrade (factory guardian = upgrade
+    // authority bricked forever), an operator there can never open an
+    // epoch, and a one-step rotateOperator there kills epochs until the
+    // guardian notices. Stealth/refund recipients already reject
+    // <0x100; role addresses did not.
+    function test_atk15_precompileGuardianFactoryRejected() public {
+        avm.expectRevert();
+        new VeilVaultFactory(address(portal), address(0x70), address(launcherFactory));
+        avm.expectRevert();
+        new VeilLauncherFactory(address(portal), address(0x71), address(vaultFactory));
+    }
+    function test_atk15_precompileOperatorAndCreatorRejected() public {
+        VeilConfig memory c = _config(keccak256("atk15op"), 3 ether);
+        c.operator = address(0x72);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        avm.deal(address(0x70), 1 ether);
+        avm.prank(address(0x70));
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("atk15cr"), 3 ether)));
+    }
+    function test_atk15_precompileRoleRotationRejected() public {
+        (VeilLauncher launcher, VeilVault vault) = _launch(keccak256("atk15rot"), 3 ether);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateOperator(address(0x70));
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(address(0x71));
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcher.rotateGuardian(address(0x72));
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.rotateGuardian(address(0x70));
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcherFactory.rotateGuardian(address(0x71));
+        require(vault.operator() == operator && vault.guardian() == guardian, "roles unchanged");
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.
