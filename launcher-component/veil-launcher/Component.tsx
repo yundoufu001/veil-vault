@@ -5,7 +5,7 @@
 //
 // Binding assertions (BUG-HUNT-10 High / clone-launcher defence): these
 // constants mirror manifest.json for this artifact and MUST be updated
-// together with it on every redeploy (v9). Props provide identity.chainId
+// together with it on every redeploy. Props provide identity.chainId
 // only — no factoryAddress and no manifest launcher address — so chain is
 // asserted, while factory/launcher are shown as UNVERIFIED, never faked
 // as verified. A chain mismatch renders a red warning; this component is
@@ -36,18 +36,38 @@ export function Launcher({ context, messages }: LauncherProps) {
   const { launcherAddress, snapshot } = context;
   const chainId = context.identity?.chainId;
   const chainMismatch = chainId !== EXPECTED_CHAIN_ID;
+  // A snapshot whose launched/cancelled reads are missing is unknown,
+  // not "raising"; a passed saleDeadline without launch means refunds
+  // are open (contract refund gate), not a live raise.
+  const deadline = snapshot?.saleDeadline != null && /^[0-9]+$/.test(String(snapshot.saleDeadline).trim())
+    ? Number(snapshot.saleDeadline) : null;
+  const expired = snapshot?.launched === false && snapshot?.cancelled === false
+    && deadline !== null && deadline > 0 && Math.floor(Date.now() / 1000) >= deadline;
   const status = snapshot?.launched === true ? messages.launched
     : snapshot?.cancelled === true ? messages.cancelled
-    : snapshot ? messages.raising : messages.unknown;
+    : expired ? (messages.expired ?? "Sale ended (deadline passed, not launched — refunds open)")
+    : snapshot?.launched === false && snapshot?.cancelled === false ? messages.raising
+    : messages.unknown;
+  const raisedPct = (() => {
+    try {
+      const r = BigInt(String(snapshot?.raised ?? "").trim());
+      const t = BigInt(String(snapshot?.targetRaise ?? "").trim());
+      return t > 0n ? ` (${(Number((r * 1000n) / t) / 10).toFixed(1)}% of target)` : "";
+    } catch { return ""; }
+  })();
+  const deadlineLabel = snapshot?.saleDeadline == null ? messages.unknown
+    : deadline !== null && deadline > 0
+      ? `${snapshot.saleDeadline} (unix seconds)`
+      : String(snapshot.saleDeadline);
   const rows: Array<[string, string]> = [
     [messages.status, status],
     [messages.chainId ?? "Chain id", `${chainId ?? "-"} (${messages.expectedChain ?? "expected"} ${EXPECTED_CHAIN_ID})`],
     // Factory cannot be asserted from props: display the manifest value
     // explicitly labelled unverified instead of pretending a check ran.
     [messages.factoryAddress ?? "Factory (manifest, unverified)", `${EXPECTED_FACTORY_ADDRESS} — UNVERIFIED`],
-    [messages.raised, snapshot?.raised ?? messages.unknown],
+    [messages.raised, snapshot?.raised != null ? `${snapshot.raised}${raisedPct}` : messages.unknown],
     [messages.targetRaise, snapshot?.targetRaise ?? messages.unknown],
-    [messages.saleDeadline, snapshot?.saleDeadline ?? messages.unknown],
+    [messages.saleDeadline, deadlineLabel],
     [messages.boughtTokens, snapshot?.boughtTokens ?? messages.unknown],
   ];
   if (snapshot?.token) rows.push([messages.token, snapshot.token]);

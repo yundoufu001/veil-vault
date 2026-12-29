@@ -80,6 +80,12 @@ contract VeilLauncherFactory {
                 || c.operator == address(0) || c.operator == creator || c.operator == guardian || creator == guardian
                 || c.operator == address(this) || c.operator == pairedVaultFactory
                 || c.operator == address(beacon) || c.operator == pairedBeacon
+                // FINAL-A: creator as hub/factory/beacon has a dead
+                // cancel authority and a nonsensical extension creator;
+                // no legit creator (EOA or smart wallet) is one of these.
+                || creator == hub || creator == address(this)
+                || creator == pairedVaultFactory || creator == address(beacon)
+                || creator == pairedBeacon
                 || (c.quoteToken != address(0) && c.operator == c.quoteToken)
         ) revert InvalidData();
         _precheck(c);
@@ -267,6 +273,12 @@ contract VeilVaultFactory {
         // Form offers select 7/14/30/90; direct callers may use any whole
         // day count in [7, 90] (same superset pattern as saleDays).
         if (operator < address(0x100) || operator == address(0) || operator == guardian || operator == creator || claimDays < 7 || claimDays > 90) revert InvalidVaultData(); // 15A
+        // FINAL-A defence in depth (unreachable via the paired
+        // launcher, whose config validation already excludes these):
+        // an operator that is hub/factory/beacon/token can never open
+        // an epoch.
+        if (operator == hub || operator == address(this) || operator == launcherFactory
+            || operator == address(beacon) || operator == token) revert InvalidVaultData();
         uint256 claimWindow = uint256(claimDays) * 1 days;
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));

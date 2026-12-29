@@ -42,6 +42,17 @@ contract VeilBeacon {
         // reinterprets proxy storage and can open an initialize takeover
         // window; the beacon pins the implementation kind forever.
         if (IVeilKind(implementation_).veilKind() != expectedKind_) revert KindMismatch();
+        // FINAL-A: the constructor applied none of upgradeTo's
+        // proxy/owner checks. A beacon born pointing at another
+        // beacon's proxy forwards kind/layout/initialized, and the
+        // inner beacon's owner could then upgrade this fleet bypassing
+        // this beacon's owner and layout pin. Owner == implementation
+        // or == this beacon (CREATE2-predictable) freezes upgrades.
+        if (implementation_ == address(this) || implementation_ == owner_
+            || owner_ == address(this)) revert ImplIsProxy();
+        try IVeilProxyBeacon(implementation_).beacon() returns (address b) {
+            if (b != address(0)) revert ImplIsProxy();
+        } catch {}
         _requireDisabledImpl(implementation_);
         implementation = implementation_;
         owner = owner_;

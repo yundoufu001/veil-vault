@@ -55,11 +55,20 @@ def _rol(x, n):
 def keccak(data=b""):
     a = [0] * 25
     rate = 136
+    # pad10*1 (BUG-HUNT-FINAL-A): when exactly one byte remains in the
+    # final block (len % 136 == 135) the pad is the single byte 0x81.
+    # The previous append-0x01-then-zeros-to-rate-1 loop spilled into a
+    # second block there, so ~1/136 of canonical-JSON lengths hashed
+    # differently from eth_hash (builder/deploy) and a valid epoch file
+    # false-MISMATCHed during the challenge period.
     padded = bytearray(data)
-    padded.append(0x01)
-    while len(padded) % rate != rate - 1:
-        padded.append(0)
-    padded.append(0x80)
+    q = rate - (len(data) % rate)  # 1..136 pad bytes
+    if q == 1:
+        padded.append(0x81)
+    else:
+        padded.append(0x01)
+        padded.extend(b"\x00" * (q - 2))
+        padded.append(0x80)
     for off in range(0, len(padded), rate):
         blk = padded[off:off + rate]
         for i in range(rate // 8):
@@ -89,26 +98,73 @@ if keccak(b"").hex() != \
     sys.exit("BLOCKED: keccak self-check failed")
 
 
+import re as _re
+
+_LEAF_HEX = _re.compile(r"[0-9a-f]{64}")
+
+
+def _strict_object(pairs):
+    """BUG-HUNT-17B/FINAL-A: duplicate JSON keys are a parser
+    differential (Python last-wins, other parsers first-wins/reject);
+    a leaf file must not carry two meanings for epochId/leaves/root."""
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _check_depth(obj, max_depth=100):
+    stack = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting deeper than {max_depth}")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+    return obj
+
+
+def load_json_strict(path, max_bytes=16 * 1024 * 1024):
+    """Strict JSON: duplicate keys, NaN/Infinity, deep nesting and
+    oversized files are clean rejections (17B). 65536 leaves encode to
+    ~4.6MB, so 16MB is generous for any openable epoch."""
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+    with open(path, encoding="utf-8") as f:
+        return _check_depth(json.load(
+            f, object_pairs_hook=_strict_object,
+            parse_constant=lambda name: (_ for _ in ()).throw(
+                ValueError(f"non-JSON constant {name}"))))
+
+
 def normalise_leaf(x):
     if isinstance(x, (bytes, bytearray)):
         if len(x) != 32:
             raise ValueError(f"leaf must be 32 bytes, got {len(x)}")
         return "0x" + bytes(x).hex()
-    s = str(x).lower()
+    # FINAL-A: no str(x) coercion (an int leaf became decimal-as-hex)
+    # and no bytes.fromhex whitespace tolerance (a 64-char string with
+    # spaces decoded to <32 bytes and still "recomputed").
+    if not isinstance(x, str):
+        raise ValueError(f"leaf must be a hex string, got {type(x).__name__}")
+    s = x.strip().lower()
     if s.startswith("0x"):
         s = s[2:]
-    if len(s) != 64:
-        raise ValueError(f"leaf hex must be 64 chars, got {len(s)}")
-    bytes.fromhex(s)
+    if not _LEAF_HEX.fullmatch(s):
+        raise ValueError("leaf hex must be exactly 64 hex chars")
     return "0x" + s
 
 
 def compute_data_hash(epoch_id, leaves, rule_version):
     """veil-datahash-v1, independent reimplementation for verification."""
-    if isinstance(epoch_id, bool) or int(epoch_id) <= 0:
+    if isinstance(epoch_id, bool) or not isinstance(epoch_id, int) or epoch_id <= 0:
         raise ValueError("epochId must be a positive integer")
-    if not isinstance(rule_version, str) or not rule_version:
-        raise ValueError("ruleVersion must be a non-empty string")
+    if not isinstance(rule_version, str) or not rule_version or len(rule_version) > 128:
+        raise ValueError("ruleVersion must be a non-empty string (<=128 chars)")
     normalised = sorted(normalise_leaf(x) for x in leaves)
     if not normalised:
         raise ValueError("no leaves")
@@ -143,20 +199,36 @@ def merkle_root(leaves):
 def verify_file(path, expect=None, expect_root=None, expect_vault=None,
                 expect_chain=None):
     try:
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, ValueError) as exc:
+        doc = load_json_strict(path)
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"MISMATCH cannot read {path}: {exc}")
         return 1
     if not isinstance(doc, dict) or not isinstance(doc.get("leaves"), list):
         print("MISMATCH file is not an epoch-leaves object with a leaves array")
         return 1
     leaves = doc["leaves"]
+    # FINAL-A (17B claimed, not landed): the [16, 65536] bound must be
+    # checked BEFORE normalise/Merkle -- the pure-Python recompute over
+    # an unbounded leaf list hangs the guardian inside the challenge
+    # window. Legacy files get the same bound (they were 16 leaves).
+    if not (16 <= len(leaves) <= 65536):
+        print(f"MISMATCH leafCount {len(leaves)} outside contract bounds "
+              "[16, 65536]; this cannot be an opened epoch")
+        return 1
+    # Dual-key files (deploy.py writes camelCase + legacy snake_case)
+    # must agree; silently preferring one is a parser differential.
+    if "dataHash" in doc and "data_hash" in doc and \
+            str(doc["dataHash"]).lower() != str(doc["data_hash"]).lower():
+        print("MISMATCH dataHash and data_hash disagree")
+        return 1
+    if "epochId" in doc and "epoch_id" in doc and doc["epochId"] != doc["epoch_id"]:
+        print("MISMATCH epochId and epoch_id disagree")
+        return 1
     file_hash = doc.get("dataHash") or doc.get("data_hash") or ""
     if not isinstance(file_hash, str):
         print("MISMATCH dataHash field is not a string")
         return 1
-    file_hash = file_hash.lower()
+    file_hash = file_hash.strip().lower()
     epoch_id = doc.get("epochId", doc.get("epoch_id"))
     rule_version = doc.get("ruleVersion")
     print(f"file={path} epochId={epoch_id} leaves={len(leaves)} "
@@ -218,10 +290,6 @@ def verify_file(path, expect=None, expect_root=None, expect_vault=None,
         return 2
     if isinstance(epoch_id, bool) or not isinstance(epoch_id, int):
         print(f"MISMATCH epochId must be a JSON integer, got {epoch_id!r}")
-        return 1
-    if not (16 <= len(leaves) <= 65536):
-        print(f"MISMATCH leafCount {len(leaves)} outside contract bounds "
-              "[16, 65536]; this cannot be an opened epoch")
         return 1
     try:
         recomputed = "0x" + compute_data_hash(epoch_id, leaves, rule_version).hex()

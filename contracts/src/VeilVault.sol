@@ -163,6 +163,11 @@ contract VeilVault {
                 || operator_ == address(this) || guardian_ == address(this)
                 || operator_ == taxToken_ || operator_ == quoteToken_
                 || guardian_ == taxToken_ || guardian_ == quoteToken_
+                // FINAL-A: quote == tax token makes dispatch/claim
+                // accounting self-referential (revenue paid in the
+                // taxed asset itself); the Portal launch path can
+                // never produce it, a clone/direct init could.
+                || (quoteToken_ != address(0) && taxToken_ == quoteToken_)
         ) revert InvalidEpochParams();
         // BUG-HUNT-9: 1-day claim windows let an operator time an epoch so
         // rights expire during an outage/freeze (deadline never pauses);

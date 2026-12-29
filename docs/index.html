@@ -74,7 +74,7 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <button disabled>Preview only — wallet signing not wired in this build</button>
 <p class="note">Honest limits: pseudonymous, not anonymous, not ZK. The operator/snapshot builder knows the leaf-to-holder mapping; claim calldata carries the ephemeral key in plaintext and claim transactions are public; ephemeral/stealth are one-time on-chain, but a stealth address unrelated to the earning wallet is not enforced; stealth unlinkability also depends on funding gas without linking to a main wallet (relayer / fresh funding). A 16-leaf epoch is at most a 4-bit pseudonymity set at the start and shrinks as claims land. Demo disclosure: the 16 epoch leaves and tax-generating trades are self-generated testnet activity, not organic holders or volume. Epoch/claim figures are as of 2026-12-29 unless the live RPC read below updates them.</p>
 </div></div>
-<p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (v16 package pending repackaging and check/verify re-run via tools/verify_vault_package.mjs inside the template checkout, with negative controls and hardened zip drift checks; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK, and pins EXPECTED_VAULT_ADDRESS against clone vaults). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
+<p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (v16 package as packaged 2026-12-29, sha256 c6b877a6…f700; FINAL-B component-source fixes after packaging are pending repackaging and check/verify re-run via tools/verify_vault_package.mjs inside the template checkout, with negative controls and zip drift checks, so the packaged zip does not yet contain those fixes; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK, and pins EXPECTED_VAULT_ADDRESS against clone vaults). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
 const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xf79eA49D96e22267Abb90C72501d14A9e7a5a417';
@@ -117,18 +117,19 @@ document.getElementById('pvConfirm').addEventListener('change',e=>{document.getE
 updatePreview();
 async function rpc(method,params){const c=new AbortController();const timer=setTimeout(()=>c.abort(),8000);
 try{const r=await fetch(RPC,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:c.signal});
-const j=await r.json();if(j.error||typeof j.result!=='string')throw new Error('bad rpc result');return j.result}
+const j=await r.json();if(j.error||j.result===undefined||j.result===null)throw new Error('bad rpc result');return j.result}
 finally{clearTimeout(timer)}}
 async function call(data,blockTag){const res=await rpc('eth_call',[{to:VAULT,data},blockTag||'latest']);
 if(res.length<66)throw new Error('bad rpc result');return res}
 const word=(hex,i)=>BigInt('0x'+hex.slice(2+i*64,2+(i+1)*64));
+// fmt assumes an 18-decimal quote token (the v16 MockUSD); a different quote needs its decimals read on-chain before amounts are shown.
 function fmt(wei,dp){const scale=10n**BigInt(18-dp);const rounded=(wei+scale/2n)/scale;const s=rounded.toString().padStart(dp+1,'0');return dp?s.slice(0,-dp)+'.'+s.slice(-dp):s}
 const fmtDate=ts=>new Date(Number(ts)*1000).toISOString().replace('T',' ').slice(0,16)+' UTC';
 (async()=>{try{
-const chainHex=await rpc('eth_chainId',[]),chainId=parseInt(chainHex,16);
+const chainHex=await rpc('eth_chainId',[]);if(typeof chainHex!=='string')throw new Error('bad rpc result');const chainId=parseInt(chainHex,16);
 // Pin every read below to one block so epochCount/epochs/unallocated
 // cannot straddle an epoch opening between calls (non-atomic reads).
-const blockTag=await rpc('eth_blockNumber',[]);
+const blockTag=await rpc('eth_blockNumber',[]);if(typeof blockTag!=='string')throw new Error('bad rpc result');
 const bindChain=document.getElementById('bindChain');
 if(chainId!==EXPECTED_CHAIN_ID){bindingMismatch=true;bindChain.textContent='MISMATCH: RPC chain '+chainId+' (expected 97)';bindChain.className='danger';}
 else{bindChain.textContent='VERIFIED: 97';bindChain.className='ok';}
@@ -152,9 +153,9 @@ document.getElementById('denom').textContent=fmt(denom,6).replace(/0+$/,'').repl
 document.getElementById('claims').textContent=claimed+' / '+leaves;
 document.getElementById('claimsSub').textContent='leafCount '+leaves+' · claimedCount '+claimed;
 document.getElementById('budget').textContent='MockUSD · epoch budget '+fmt(denom*leaves,3)+' ('+leaves+' x '+fmt(denom,6).replace(/0+$/,'').replace(/\.$/,'.0')+') · unallocated '+fmt(u,3);
-document.getElementById('epochStatus').textContent=closed?'Closed':now<start?'Challenge period · claims open '+fmtDate(start):now<=deadline?'Claims open until '+fmtDate(deadline):'Claim window ended '+fmtDate(deadline);
+document.getElementById('epochStatus').textContent=closed?'Closed':leaves>0n&&claimed>=leaves?'Exhausted · fully claimed':now<start?'Challenge period · claims open '+fmtDate(start):now<=deadline?'Claims open until '+fmtDate(deadline):'Claim window ended '+fmtDate(deadline);
 document.getElementById('f-epoch').value=e.toString();updatePreview();
 extra=', denomination='+denom+' wei, leafCount='+leaves+', claimedCount='+claimed+', claimStart='+start+', deadline='+deadline+', closed='+closed;}
 document.getElementById('live').textContent='Live RPC read OK (chain 97, block '+parseInt(blockTag,16)+'): epochCount='+e+', totalClaimed='+t+' wei, unallocated='+u+' wei'+extra+'.';
-}catch(err){document.getElementById('live').textContent+=' (Live RPC read failed in this browser; showing the labelled snapshot above.)';}})();
+}catch(err){for(const id of ['bindChain','bindToken']){const el=document.getElementById(id);if(el&&el.textContent.startsWith('checking')){el.textContent='UNVERIFIED: RPC read failed — confirmation stays disabled';el.className='warn';}}document.getElementById('live').textContent+=' (Live RPC read failed in this browser; showing the labelled snapshot above.)';}})();
 </script></body></html>

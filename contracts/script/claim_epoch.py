@@ -145,7 +145,22 @@ def norm_addr(a, what):
     return Web3.to_checksum_address("0x" + a.strip()[2:].lower())
 
 
+KNOWN_FLAGS = {"--dry-run", "--expect-vault", "--allow-stale-rpc",
+               "--allow-marked-ephemeral", "--allow-marked-stealth",
+               "--force-near-deadline", "--ignore-pending"}
+
+
 def main():
+    # FINAL-A: unknown arguments were ignored, so a typo like
+    # --dryrun silently became a real broadcast. Reject anything
+    # unrecognised before touching keys or chain.
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        if argv[i] not in KNOWN_FLAGS:
+            sys.exit(f"BLOCKED: unknown argument {argv[i]!r}; known flags: "
+                     + " ".join(sorted(KNOWN_FLAGS)))
+        i += 2 if argv[i] == "--expect-vault" else 1
     dry = "--dry-run" in sys.argv
     expect_vault = os.environ.get("VEIL_EXPECT_VAULT", "")
     if "--expect-vault" in sys.argv:
@@ -208,6 +223,10 @@ def main():
         try:
             if w3b.eth.chain_id != 97:
                 sys.exit("BLOCKED: VEIL_RPC2 chain_id != 97")
+            head_b = w3b.eth.get_block("latest")
+            stale_b = rpc_freshness_reasons(head_b["timestamp"], int(time.time()))
+            if stale_b and "--allow-stale-rpc" not in sys.argv:
+                sys.exit(f"BLOCKED: VEIL_RPC2 head stale: {'; '.join(stale_b)}")
             vault_b = w3b.eth.contract(address=vault_addr, abi=art["abi"])
             root_b = "0x" + vault_b.functions.epochs(epoch_id).call()[0].hex().removeprefix("0x").lower()
             reasons = rpc_disagreement_reasons(
@@ -232,8 +251,18 @@ def main():
                  "land after it (revert + gas burn). Pass --force-near-deadline "
                  "to accept that risk.")
 
-    ephemerals = [Account.from_key(e["key"]) for e in
-                  load_json_strict(os.path.join(BASE, "secrets", "ephemeral-keys.json"))]
+    raw_ephemerals = load_json_strict(os.path.join(BASE, "secrets", "ephemeral-keys.json"))
+    if not isinstance(raw_ephemerals, list) or not raw_ephemerals:
+        sys.exit("BLOCKED: secrets/ephemeral-keys.json must be a non-empty array")
+    try:
+        ephemerals = [Account.from_key(e["key"]) for e in raw_ephemerals]
+    except Exception as exc:
+        sys.exit(f"BLOCKED: secrets/ephemeral-keys.json malformed ({exc})")
+    if len({a.address.lower() for a in ephemerals}) != len(ephemerals):
+        sys.exit("BLOCKED: duplicate ephemeral keys in secrets/ephemeral-keys.json")
+    if len(ephemerals) != epoch[3]:
+        sys.exit(f"BLOCKED: {len(ephemerals)} ephemeral keys != on-chain "
+                 f"leafCount {epoch[3]} (wrong epoch/vault file?)")
     # First unused ephemeral: always taking [0] makes every rerun / second
     # claim revert EphemeralReused after paying gas.
     eph = next((a for a in ephemerals
@@ -263,25 +292,35 @@ def main():
 
     stealth_path = os.path.join(
         BASE, "secrets", f"stealth-claim-{vault_addr.lower()}-{epoch_id}.json")
-    if os.path.exists(stealth_path):
-        try:
-            os.chmod(stealth_path, 0o600)  # never leave a claim key loose
-        except OSError:
-            pass
-        stealth = Account.from_key(load_json_strict(stealth_path)["key"])
-    else:
-        stealth = Account.create()
+    if not os.path.exists(stealth_path):
+        # FINAL-A: tmp+os.link is atomic no-overwrite. The previous
+        # mkstemp+os.replace let two concurrent runs each generate a
+        # stealth, the loser's replace clobbering the winner's key
+        # file after the winner had read its address -- claimed funds
+        # to an address whose only key file was overwritten.
+        candidate = Account.create()
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(stealth_path))
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w") as f:
-                json.dump({"address": stealth.address, "key": stealth.key.hex()}, f)
+                json.dump({"address": candidate.address, "key": candidate.key.hex()}, f)
                 f.flush(); os.fsync(f.fileno())
-            os.replace(tmp, stealth_path)
-        except BaseException:
+            try:
+                os.link(tmp, stealth_path)
+            except FileExistsError:
+                pass  # concurrent run won; load its complete file below
+        finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-            raise
+    try:
+        os.chmod(stealth_path, 0o600)  # never leave a claim key loose
+    except OSError:
+        pass
+    try:
+        stealth = Account.from_key(load_json_strict(stealth_path)["key"])
+    except Exception as exc:
+        sys.exit(f"BLOCKED: stealth key file {stealth_path} unreadable ({exc}); "
+                 "do not delete it -- it may hold claimed funds")
     if vault.functions.stealthClaimed(stealth.address).call():
         # BUG-HUNT-10: NEVER tell the operator to delete this file -- if a
         # prior run broadcast and then crashed, this stealth already holds
@@ -401,6 +440,38 @@ def main():
     os.write(lock_fd, str(os.getpid()).encode())
     os.close(lock_fd)
     try:
+        # FINAL-A pending gate: a previous run that crashed after
+        # broadcast left claim-pending.json; if that tx is still
+        # pending/unknown, broadcasting again double-claims (one
+        # reverts, gas burned) and overwriting the pending record
+        # loses the first tx hash. Only a known-reverted pending tx
+        # (archived) or --ignore-pending lets this run proceed.
+        pending_path = os.path.join(BASE, "claim-pending.json")
+        if os.path.exists(pending_path) and "--ignore-pending" not in sys.argv:
+            try:
+                pending = load_json_strict(pending_path)
+            except Exception as exc:
+                sys.exit(f"BLOCKED: claim-pending.json unreadable ({exc}); "
+                         "inspect it before claiming again")
+            if isinstance(pending, dict) and pending.get("vault", "").lower() == vault_addr.lower() \
+                    and pending.get("epoch_id") == epoch_id:
+                ptx = pending.get("tx", "")
+                try:
+                    preceipt = w3.eth.get_transaction_receipt(ptx)
+                    pstatus = preceipt.status
+                except Exception:
+                    pstatus = None
+                if pstatus == 1:
+                    sys.exit(f"BLOCKED: pending claim tx {ptx} already landed "
+                             "successfully; do not claim again with this stealth")
+                if pstatus is None:
+                    sys.exit(f"BLOCKED: previous claim tx {ptx} is still pending/"
+                             "unknown on-chain; wait for it or pass "
+                             "--ignore-pending if you have verified it will "
+                             "never land")
+                archive = pending_path + f".bak-{time.time_ns()}"
+                os.replace(pending_path, archive)
+                print(f"previous pending claim reverted; archived record to {archive}")
         text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
         m = re.search(r"Private key:\s*(0x[0-9a-fA-F]{64})", text)
         if not m:
@@ -432,24 +503,43 @@ def main():
         print(f"claim tx={h.hex()} status={receipt.status} gas={receipt.gasUsed}")
         if receipt.status != 1:
             sys.exit(f'BLOCKED: claim tx reverted status={receipt.status}')
-        usd = w3.eth.contract(address=out.get("quote", "0x190C989D5665a0e404B444b53CAE9AbCfb600157"),
-                              abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
-                                    "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]},
-                                   {"name": "decimals", "type": "function", "stateMutability": "view",
-                                    "inputs": [], "outputs": [{"type": "uint8"}]}])
-        bal = usd.functions.balanceOf(stealth.address).call()
-        try:
-            decimals = usd.functions.decimals().call()
-        except Exception:
+        # FINAL-A: quote token from chain, not deploy-output (which
+        # never wrote a "quote" key, so a hardcoded MockUSD default
+        # silently reported the wrong balance; native-quote vaults
+        # crashed here after a successful claim).
+        quote_token = vault.functions.quoteToken().call()
+        if int(quote_token, 16) == 0:
+            bal = w3.eth.get_balance(stealth.address)
             decimals = 18
+        else:
+            usd = w3.eth.contract(address=quote_token,
+                                  abi=[{"name": "balanceOf", "type": "function", "stateMutability": "view",
+                                        "inputs": [{"type": "address"}], "outputs": [{"type": "uint256"}]},
+                                       {"name": "decimals", "type": "function", "stateMutability": "view",
+                                        "inputs": [], "outputs": [{"type": "uint8"}]}])
+            bal = usd.functions.balanceOf(stealth.address).call()
+            try:
+                decimals = min(int(usd.functions.decimals().call()), 36)
+            except Exception:
+                decimals = 18
         whole, frac = divmod(bal, 10 ** decimals)
         print(f"stealth quote balance={whole}.{frac:0{decimals}d} (raw {bal}, decimals {decimals})")
-        atomic_write_json(os.path.join(BASE, "claim-output.json"), {
+        claim_output_path = os.path.join(BASE, "claim-output.json")
+        if os.path.exists(claim_output_path):
+            os.replace(claim_output_path,
+                       claim_output_path + f".bak-{time.time_ns()}")
+        atomic_write_json(claim_output_path, {
             "tx": h.hex(), "status": receipt.status, "stealth": stealth.address,
             "ephemeral": eph.address, "epoch_id": epoch_id, "vault": vault_addr})
     finally:
-        if os.path.exists(lock_path):
-            os.unlink(lock_path)
+        # Only remove our own lock: if it went stale and another run
+        # broke/recreated it, unlinking theirs admits a third runner.
+        try:
+            with open(lock_path) as f:
+                if f.read().strip() == str(os.getpid()):
+                    os.unlink(lock_path)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

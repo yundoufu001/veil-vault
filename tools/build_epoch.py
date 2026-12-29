@@ -54,6 +54,7 @@ Requires eth_hash (PC) or pysha3; falls back to a clear error, never SHA3.
 """
 import json
 import os
+import re
 import sys
 
 
@@ -70,10 +71,19 @@ def keccak(data: bytes) -> bytes:
         sys.exit("BLOCKED: need eth_hash or pysha3 for Keccak-256 (not NIST SHA3)")
 
 
+_ADDR_HEX = re.compile(r"[0-9a-f]{40}")
+_LEAF_HEX = re.compile(r"[0-9a-f]{64}")
+
+
 def addr_bytes(a: str) -> bytes:
-    a = a.lower().removeprefix("0x")
-    if len(a) != 40:
-        raise ValueError(f"bad address {a}")
+    # FINAL-A: bytes.fromhex tolerates embedded whitespace, so a
+    # 40-char string with spaces decoded to a <20-byte "address" that
+    # normalised differently from every other parser. Exact hex only.
+    if not isinstance(a, str):
+        raise ValueError(f"address must be a string, got {type(a).__name__}")
+    a = a.strip().lower().removeprefix("0x")
+    if not _ADDR_HEX.fullmatch(a):
+        raise ValueError(f"bad address {a!r}")
     return bytes.fromhex(a)
 
 
@@ -129,7 +139,9 @@ def strict_amount(v, name: str) -> int:
         raise ValueError(f"{name} must be an integer amount, got {v!r}")
     if isinstance(v, int):
         return v
-    if isinstance(v, str) and v.isdigit():
+    # FINAL-A: str.isdigit() accepts non-ASCII digits (Arabic-Indic
+    # parse via int(), superscripts crash it). ASCII decimal only.
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v):
         return int(v)
     raise ValueError(f"{name} must be an integer or decimal string, got {v!r}")
 
@@ -162,29 +174,28 @@ def _normalise_leaf(x) -> str:
         if len(x) != 32:
             raise ValueError(f"leaf must be 32 bytes, got {len(x)}")
         return "0x" + bytes(x).hex()
-    s = str(x).lower()
-    if s.startswith("0x"):
-        s = s[2:]
-    if len(s) != 64:
-        raise ValueError(f"leaf hex must be 64 chars, got {len(s)}")
-    bytes.fromhex(s)  # validate hex
+    if not isinstance(x, str):  # FINAL-A: no int-as-decimal-hex coercion
+        raise ValueError(f"leaf must be a hex string, got {type(x).__name__}")
+    s = x.strip().lower().removeprefix("0x")
+    if not _LEAF_HEX.fullmatch(s):  # fromhex whitespace tolerance rejected
+        raise ValueError("leaf hex must be exactly 64 hex chars")
     return "0x" + s
 
 
 def compute_data_hash(epoch_id, leaves, rule_version) -> bytes:
     """Unified veil-datahash-v1. leaves: iterable of 32-byte values or
     64-char hex strings (0x optional); order does not matter."""
-    if isinstance(epoch_id, bool) or int(epoch_id) <= 0:
+    if isinstance(epoch_id, bool) or not isinstance(epoch_id, int) or epoch_id <= 0:
         raise ValueError("epochId must be a positive integer")
-    if not isinstance(rule_version, str) or not rule_version:
-        raise ValueError("ruleVersion must be a non-empty string")
+    if not isinstance(rule_version, str) or not rule_version or len(rule_version) > 128:
+        raise ValueError("ruleVersion must be a non-empty string (<=128 chars)")
     normalised = sorted(_normalise_leaf(x) for x in leaves)
     if not normalised:
         raise ValueError("no leaves")
     if len(set(normalised)) != len(normalised):
         raise ValueError("duplicate leaves")
     payload = {
-        "epochId": int(epoch_id),
+        "epochId": epoch_id,
         "leafCount": len(normalised),
         "leaves": normalised,
         "ruleVersion": rule_version,
@@ -209,8 +220,8 @@ def build(inp: dict) -> dict:
         raise ValueError("chainId/epochId must be positive")
     if snapshot_block < 0:
         raise ValueError("snapshotBlock must be >= 0")
-    if not isinstance(inp["ruleVersion"], str) or not inp["ruleVersion"]:
-        raise ValueError("ruleVersion must be a non-empty string")
+    if not isinstance(inp["ruleVersion"], str) or not inp["ruleVersion"] or len(inp["ruleVersion"]) > 128:
+        raise ValueError("ruleVersion must be a non-empty string (<=128 chars)")
     threshold = strict_amount(inp["threshold"], "threshold")
     if threshold <= 0:
         raise ValueError("threshold must be positive")
@@ -250,6 +261,7 @@ def build(inp: dict) -> dict:
     reserved = sorted({norm_addr(a) for a in reserved_raw})
     if vault in reserved:
         pass  # vault is already rejected as ephemeral below; listing it is fine
+    known_addresses = set(holders) | {h["funder"] for h in holders.values()}
     excluded = []
     seen_ephemeral = set()
     seen_holder = set()
@@ -275,6 +287,13 @@ def build(inp: dict) -> dict:
                 f"ephemeral {ephemeral} is in the precompile range (<0x100): "
                 "no key can sign for it, the leaf could never claim "
                 "(unclaimable-leaf padding)")
+        if ephemeral in known_addresses:
+            # FINAL-A: an ephemeral equal to a known holder/funder
+            # address is claimable only by that known party and names
+            # them in claim calldata -- anonymity-set padding + link.
+            raise ValueError(
+                f"ephemeral {ephemeral} is a snapshot holder/funder address: "
+                "the leaf is claimable only by a known party (padding/link)")
         if ephemeral in reserved:
             raise ValueError(
                 f"ephemeral {ephemeral} is a reserved role address: claim() "
@@ -361,11 +380,47 @@ def proof_for(leaves_sorted, leaf_hash):
     return proof
 
 
+def _strict_object(pairs):
+    """BUG-HUNT-17B/FINAL-A: duplicate JSON keys are a parser
+    differential; the builder input must not carry two meanings for
+    threshold/holders/ephemerals."""
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def load_json_strict(path, max_bytes=64 * 1024 * 1024):
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(
+            f, object_pairs_hook=_strict_object,
+            parse_constant=lambda name: (_ for _ in ()).throw(
+                ValueError(f"non-JSON constant {name}")))
+    stack = [(doc, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > 100:
+            raise ValueError("JSON nesting deeper than 100")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+    return doc
+
+
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3):
         sys.exit("usage: build_epoch.py input.json [private-proof-packages.json]")
-    with open(sys.argv[1], encoding="utf-8") as f:
-        inp = json.load(f)
+    try:
+        inp = load_json_strict(sys.argv[1])
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.exit(f"BLOCKED: cannot parse builder input: {exc}")
+    if len(sys.argv) > 2 and os.path.abspath(sys.argv[2]) == os.path.abspath(sys.argv[1]):
+        sys.exit("BLOCKED: proof-packages output must not overwrite the builder input")
     out = build(inp)
     if len(sys.argv) > 2:  # private per-holder proof packages, never publish
         leaves_sorted = [bytes.fromhex(x[2:]) for x in out["leaves"]]

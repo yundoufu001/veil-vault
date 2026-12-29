@@ -119,22 +119,21 @@ def _compute_data_hash_fallback(epoch_id, leaves, rule_version):
     PC deploy layout may not carry tools/). tools/verify_datahash.py
     --self-test extracts this function and asserts it agrees with the
     shared implementation, so the copy cannot silently drift."""
-    if isinstance(epoch_id, bool) or int(epoch_id) <= 0:
+    if isinstance(epoch_id, bool) or not isinstance(epoch_id, int) or epoch_id <= 0:
         raise ValueError("epochId must be a positive integer")
-    if not isinstance(rule_version, str) or not rule_version:
-        raise ValueError("ruleVersion must be a non-empty string")
+    if not isinstance(rule_version, str) or not rule_version or len(rule_version) > 128:
+        raise ValueError("ruleVersion must be a non-empty string (<=128 chars)")
 
     def _normalise_leaf(x):
         if isinstance(x, (bytes, bytearray)):
             if len(x) != 32:
                 raise ValueError(f"leaf must be 32 bytes, got {len(x)}")
             return "0x" + bytes(x).hex()
-        s = str(x).lower()
-        if s.startswith("0x"):
-            s = s[2:]
-        if len(s) != 64:
-            raise ValueError(f"leaf hex must be 64 chars, got {len(s)}")
-        bytes.fromhex(s)
+        if not isinstance(x, str):
+            raise ValueError(f"leaf must be a hex string, got {type(x).__name__}")
+        s = x.strip().lower().removeprefix("0x")
+        if not re.fullmatch(r"[0-9a-f]{64}", s):
+            raise ValueError("leaf hex must be exactly 64 hex chars")
         return "0x" + s
 
     normalised = sorted(_normalise_leaf(x) for x in leaves)
@@ -143,7 +142,7 @@ def _compute_data_hash_fallback(epoch_id, leaves, rule_version):
     if len(set(normalised)) != len(normalised):
         raise ValueError("duplicate leaves")
     payload = {
-        "epochId": int(epoch_id),
+        "epochId": epoch_id,
         "leafCount": len(normalised),
         "leaves": normalised,
         "ruleVersion": rule_version,
@@ -196,8 +195,12 @@ def artifact(name):
             sys.exit(f"BLOCKED: artifact {hits[0]} is older than contracts/src; "
                      "run forge build so the deployed bytecode matches the source")
     with open(hits[0]) as f:
-        return json.load(f, object_pairs_hook=_strict_object,
-                         parse_constant=lambda name: (_ for _ in ()).throw(ValueError(f'non-JSON constant {name}')))
+        art = json.load(f, object_pairs_hook=_strict_object,
+                        parse_constant=lambda name: (_ for _ in ()).throw(ValueError(f'non-JSON constant {name}')))
+    bytecode = (art.get("bytecode") or {}).get("object") or ""
+    if not isinstance(art.get("abi"), list) or not re.fullmatch(r"0x[0-9a-fA-F]+", bytecode):
+        sys.exit(f"BLOCKED: artifact {hits[0]} lacks a usable abi/bytecode; run forge build")
+    return art
 
 
 def load_key():
@@ -234,7 +237,11 @@ def archive_if_exists(path):
     archive path or None."""
     if not os.path.exists(path):
         return None
-    archive = path + f".bak-{int(time.time())}"
+    # FINAL-A: second-resolution suffix collided on same-second reruns
+    # and os.replace silently destroyed the previous archive.
+    archive = path + f".bak-{time.time_ns()}"
+    while os.path.exists(archive):
+        archive += "-x"
     os.replace(path, archive)
     print(f"archived previous {os.path.basename(path)} to {archive}")
     return archive
@@ -264,6 +271,19 @@ def chain_deadline(w3, seconds=3600):
     return int(w3.eth.get_block("latest")["timestamp"]) + seconds
 
 
+def select_denomination(revenue):
+    """Largest standard denomination whose 16-leaf budget fits the 25%
+    epoch cap (budget <= revenue/4  <=>  denomination*64 <= revenue),
+    down to the contract floor of 0.001 quote units (18-decimal quote).
+    FINAL-A: tiers previously stopped at 0.1, blocking small-revenue
+    demo epochs the contract would accept."""
+    for d in (5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17,
+              5*10**16, 2*10**16, 10**16, 5*10**15, 2*10**15, 10**15):
+        if d * 64 <= revenue:
+            return d
+    return None
+
+
 def capped_gas_price(w3):
     # BUG-HUNT-12B: RPC-quoted gasPrice was unbounded in deploy (claim
     # already capped at 50 gwei); a lying RPC could burn the balance.
@@ -280,6 +300,8 @@ def main():
         w3.middleware_onion.inject(geth_poa_middleware, layer=0)
     if w3.eth.chain_id != 97:  # explicit, not assert: python -O strips asserts
         sys.exit(f"BLOCKED: RPC chain_id {w3.eth.chain_id} != 97; refusing to deploy")
+    if len(META_CID) > 512:  # on-chain meta cap (17A); fail before paid txs
+        sys.exit("BLOCKED: VEIL_META_CID exceeds the 512-byte on-chain meta cap")
     if not META_CID or META_CID == "bafkrei-veil-demo" or not re.fullmatch(
             r"(bafkrei[a-z2-7]{52}|bafy[a-z2-7]{50,}|Qm[1-9A-HJ-NP-Za-km-z]{44})", META_CID):
         sys.exit("BLOCKED: set VEIL_META_CID to a real uploaded metadata CID "
@@ -287,6 +309,8 @@ def main():
     if not os.environ.get("VEIL_SALT"):
         sys.exit("BLOCKED: set VEIL_SALT to a freshly mined salt "
                  "(the committed salt was already consumed by an earlier deployment)")
+    if SALT == bytes(32):
+        sys.exit("BLOCKED: VEIL_SALT is zero; the launcher rejects a zero salt")
     if len(SALT) != 32:
         sys.exit(f"BLOCKED: VEIL_SALT must be 32 bytes of hex (mine_salt.py output), "
                  f"got {len(SALT)} bytes")
@@ -297,7 +321,17 @@ def main():
     if os.path.exists(prev_output):
         try:
             prev = load_json_strict(prev_output)
-        except ValueError:
+        except (ValueError, OSError) as exc:
+            # FINAL-A: an unparseable checkpoint used to read as "no
+            # deployment" and the first checkpoint overwrote it --
+            # double-deploy + destroyed record. Fail closed; forcing
+            # archives the corrupt file for inspection.
+            if os.environ.get("VEIL_FORCE_NEW_DEPLOY") != "1":
+                sys.exit(f"BLOCKED: deploy-output.json exists but is unreadable "
+                         f"({exc}); it may record a paid deployment. Inspect/"
+                         "archive it, or set VEIL_FORCE_NEW_DEPLOY=1 to archive "
+                         "and deploy fresh")
+            archive_if_exists(prev_output)
             prev = {}
         if prev_deployment_blocking(prev):
             if os.environ.get("VEIL_FORCE_NEW_DEPLOY") != "1":
@@ -340,7 +374,11 @@ def main():
             os.chmod(op_path, 0o600)
         except OSError:
             pass
-        operator_acct = Account.from_key(load_json_strict(op_path)["key"])
+        try:
+            operator_acct = Account.from_key(load_json_strict(op_path)["key"])
+        except Exception as exc:
+            sys.exit(f"BLOCKED: secrets/operator-key.json unreadable ({exc}); "
+                     "fix or archive it before deploying")
     else:
         operator_acct = Account.create()
         atomic_write_json(op_path, {"address": operator_acct.address,
@@ -487,6 +525,10 @@ def main():
     print(f"token={token} pool={pool} vault={vault_addr}")
     if vault_factory_addr.lower() != vault_factory.address.lower():
         sys.exit("FAILED: portal getLaunchVault factory != deployed vault factory")
+    if not token.lower().endswith("7777"):
+        sys.exit(f"FAILED: token {token} does not end in 7777; VEIL_SALT was not "
+                 "mined for this Portal/token-impl pair (launch already paid; "
+                 "do not present this deployment as a 7777 launch)")
     if int(token, 16) == 0 or int(pool, 16) == 0 or int(vault_addr, 16) == 0:
         sys.exit(f"FAILED: zero token/pool/vault after launch: {token} {pool} {vault_addr}")
     bought = launcher.functions.boughtTokens().call()
@@ -559,12 +601,14 @@ def main():
     if os.path.exists(eph_path):
         # Overwriting destroys the only keys for a previous epoch's
         # unclaimed leaves. Archive, never clobber.
-        archive = eph_path + f".bak-{int(time.time())}"
+        archive = eph_path + f".bak-{time.time_ns()}"
         os.replace(eph_path, archive)
         print(f"archived previous ephemeral keys to {archive}")
-    fd = os.open(eph_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump([{"address": a.address, "key": a.key.hex()} for a in ephemerals], f)
+    # FINAL-A: tmp+fsync+replace at 0600 (previous plain write had no
+    # fsync; an OS crash after openEpoch could lose the only keys).
+    atomic_write_json(eph_path,
+                      [{"address": a.address, "key": a.key.hex()} for a in ephemerals],
+                      mode=0o600)
     epoch_id = vault.functions.epochCount().call() + 1
     def leaf(addr):
         enc = (97).to_bytes(32, "big") + bytes(12) + bytes.fromhex(vault_addr[2:]) + epoch_id.to_bytes(32, "big") + bytes(12) + bytes.fromhex(addr[2:])
@@ -602,8 +646,7 @@ def main():
                            "unified veil-datahash-v1 definition (same as "
                            "tools/build_epoch.py), recompute with "
                            "tools/verify_datahash.py"})
-    denomination = next((d for d in [5*10**18, 2*10**18, 10**18, 5*10**17, 2*10**17, 10**17]
-                         if d * 64 <= revenue), None)
+    denomination = select_denomination(revenue)
     if denomination is None:
         sys.exit(f"BLOCKED: revenue {revenue / 1e18:.6f} MockUSD too small for a "
                  "16-leaf epoch under the 25% cap; trade more or wait for tax")

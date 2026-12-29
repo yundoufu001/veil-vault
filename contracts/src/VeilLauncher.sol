@@ -154,11 +154,30 @@ contract VeilLauncher {
                 // BUG-HUNT-7: operator == quoteToken only failed in
                 // VeilVault.initialize at launch time, after the raise.
                 || (c.quoteToken != address(0) && c.operator == c.quoteToken)
+                // FINAL-A: guardian/creator as hub/factory/this have
+                // dead cancel/rotation authority. The factory path
+                // already guarantees separation; a clone proxy pointing
+                // at the factory beacon must not initialise a launcher
+                // whose brakes are wired to contracts that cannot act.
+                || guardian_ == hub_ || guardian_ == vaultFactory_
+                || guardian_ == address(this) || creator_ == hub_
+                || creator_ == vaultFactory_ || creator_ == address(this)
         ) revert InvalidConfig();
-        if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
+        // FINAL-A: duration bounds lived only in the factory, so a
+        // clone launcher could initialise claimDays outside the
+        // vault's [7,90] window (launch then reverts after the raise)
+        // or a sale window of centuries locking contributions.
+        if (c.targetRaise == 0 || c.saleDays == 0 || c.saleDays > 30
+            || c.claimDays < 7 || c.claimDays > 90) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
         if (bytes(c.name).length > MAX_NAME_BYTES || bytes(c.symbol).length > MAX_SYMBOL_BYTES
             || bytes(c.meta).length > MAX_META_BYTES) revert InvalidConfig(); // 17A
+        // FINAL-A: name/symbol/meta are Solidity strings rendered into
+        // description() JSON and the Portal token identity; invalid
+        // UTF-8 breaks strict JSON/ABI string decoders downstream.
+        if (!_isUtf8(bytes(c.name)) || !_isUtf8(bytes(c.symbol)) || !_isUtf8(bytes(c.meta))) {
+            revert InvalidConfig();
+        }
         bytes32 salt = _parseSalt(c.saltHex);
         _initialized = true;
         hub = hub_;
@@ -200,6 +219,34 @@ contract VeilLauncher {
         return bytes32(v);
     }
 
+    /// @dev Strict UTF-8 validation (FINAL-A): rejects overlong forms,
+    ///      surrogates, codepoints above U+10FFFF and truncated
+    ///      sequences. Lengths are already capped (<=512), so the loop
+    ///      is bounded. Legit multibyte names (CJK, emoji) pass.
+    function _isUtf8(bytes memory b) internal pure returns (bool) {
+        uint256 i = 0;
+        while (i < b.length) {
+            uint8 c = uint8(b[i]);
+            if (c < 0x80) { ++i; continue; }
+            uint256 extra;
+            uint32 cp;
+            uint32 minCp;
+            if (c >= 0xC2 && c <= 0xDF) { extra = 1; cp = c & 0x1F; minCp = 0x80; }
+            else if (c >= 0xE0 && c <= 0xEF) { extra = 2; cp = c & 0x0F; minCp = 0x800; }
+            else if (c >= 0xF0 && c <= 0xF4) { extra = 3; cp = c & 0x07; minCp = 0x10000; }
+            else return false;
+            if (i + extra >= b.length) return false;
+            for (uint256 j = 1; j <= extra; ++j) {
+                uint8 cc = uint8(b[i + j]);
+                if (cc < 0x80 || cc > 0xBF) return false;
+                cp = (cp << 6) | (cc & 0x3F);
+            }
+            if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+            i += extra + 1;
+        }
+        return true;
+    }
+
     function poolQuoteAmount() public view returns (uint256) { return targetRaise / 2; }
     function creatorBuyAmount() public view returns (uint256) { return targetRaise - targetRaise / 2; }
 
@@ -214,9 +261,11 @@ contract VeilLauncher {
         if (launched || cancelled || block.timestamp >= saleDeadline) revert SaleClosed();
         if (amount == 0) revert ZeroContribution();
         if (raised + amount > targetRaise) revert TargetExceeded();
-        uint256 beforeBal = IERC20(quoteToken).balanceOf(address(this));
+        uint256 beforeBal = _balanceOf(quoteToken, address(this));
         if (!_safeTransferFrom(quoteToken, msg.sender, address(this), amount)) revert TransferFailed();
-        uint256 received = IERC20(quoteToken).balanceOf(address(this)) - beforeBal;
+        uint256 afterBal = _balanceOf(quoteToken, address(this));
+        if (afterBal < beforeBal) revert TransferFailed();
+        uint256 received = afterBal - beforeBal;
         _contribute(received);
     }
 
@@ -362,15 +411,44 @@ contract VeilLauncher {
         // BUG-HUNT-9: no residual allowance to the Portal after launch
         // (classic leftover-approve drain surface if it spent < target).
         if (quoteToken != address(0)) emit HubAllowanceCleared(_safeApprove(quoteToken, hub, 0));
+        // FINAL-A: a Portal return of zero token/pool must not be
+        // recorded as a successful launch (contributor claims and
+        // materials would point at nothing).
+        if (token_ == address(0) || pool_ == address(0)) revert TransferFailed();
         token = token_;
         pool = pool_;
-        boughtTokens = IERC20(token_).balanceOf(address(this));
+        boughtTokens = _balanceOf(token_, address(this));
         // BUG-HUNT-12A: do not rely on the Portal honouring
         // minOutputAmount alone. A shortchanged creator buy reverts the
         // whole launch transaction (token/vault creation included), so
         // contributions remain refundable on cancel/deadline.
         if (boughtTokens < MIN_CREATOR_BUY) revert CreatorBuyTooSmall(boughtTokens, MIN_CREATOR_BUY);
         emit Launched(token_, pool_, boughtTokens);
+    }
+
+    /// @dev FINAL-A: gas-capped exact-size staticcall for token reads,
+    ///      mirroring VeilVault._staticUint (14A). Interface balanceOf
+    ///      calls forwarded 63/64 of the gas and copied all returndata,
+    ///      so a gas-burning / return-bomb quote bricked contribute /
+    ///      refund / contributor-claim measurements. The vault already
+    ///      requires exact-size balanceOf for ERC20-quote claims, so
+    ///      this adds no new constraint on a usable quote.
+    function _staticUint(address target, bytes memory data, uint256 gasCap)
+        private view returns (bool ok, uint256 v)
+    {
+        assembly {
+            ok := staticcall(gasCap, target, add(data, 0x20), mload(data), 0x00, 0x20)
+            if iszero(eq(returndatasize(), 0x20)) { ok := 0 }
+            v := mload(0x00)
+        }
+        if (!ok) v = 0;
+    }
+
+    function _balanceOf(address tkn, address account) private view returns (uint256) {
+        (bool ok, uint256 bal) = _staticUint(
+            tkn, abi.encodeWithSelector(IERC20.balanceOf.selector, account), 100_000);
+        if (!ok) revert TransferFailed();
+        return bal;
     }
 
     function _safeCall(address tkn, bytes memory data) private returns (bool) {
@@ -389,10 +467,14 @@ contract VeilLauncher {
     ///      so the contributor/refund right is preserved, not burned.
     function _transferExact(address tkn, address to, uint256 amount) private returns (bool) {
         if (tkn.code.length == 0) return false;
-        uint256 beforeBal = IERC20(tkn).balanceOf(address(this));
-        if (beforeBal < amount) return false;
+        (bool okBefore, uint256 beforeBal) = _staticUint(
+            tkn, abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)), 100_000);
+        if (!okBefore || beforeBal < amount) return false;
         (bool ok,) = tkn.call(abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
-        return ok && IERC20(tkn).balanceOf(address(this)) == beforeBal - amount;
+        if (!ok) return false;
+        (bool okAfter, uint256 afterBal) = _staticUint(
+            tkn, abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)), 100_000);
+        return okAfter && afterBal == beforeBal - amount;
     }
     function _safeTransfer(address tkn, address to, uint256 amount) private returns (bool) {
         return _safeCall(tkn, abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
@@ -403,9 +485,9 @@ contract VeilLauncher {
     function _safeApprove(address tkn, address spender, uint256 amount) private returns (bool) {
         // BUG-HUNT-10 (M3/M4): verify by allowance readback, not return value.
         if (!_safeCall(tkn, abi.encodeWithSelector(IERC20.approve.selector, spender, amount))) return false;
-        try IERC20(tkn).allowance(address(this), spender) returns (uint256 a) {
-            return a == amount;
-        } catch { return false; }
+        (bool ok, uint256 a) = _staticUint(
+            tkn, abi.encodeWithSelector(IERC20.allowance.selector, address(this), spender), 100_000);
+        return ok && a == amount;
     }
 
     event HubAllowanceCleared(bool cleared);
@@ -444,6 +526,7 @@ contract VeilLauncher {
                 || newGuardian == address(0) || newGuardian == guardian || newGuardian == creator
                 || newGuardian == operator || newGuardian == hub || newGuardian == vaultFactory
                 || newGuardian == address(this) || (quoteToken != address(0) && newGuardian == quoteToken)
+                || (token != address(0) && newGuardian == token) // FINAL-A
         ) revert InvalidConfig();
         pendingGuardian = newGuardian;
         pendingGuardianExpiry = block.timestamp + 7 days;
@@ -461,7 +544,11 @@ contract VeilLauncher {
     function acceptGuardian() external nonReentrant {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotCreatorOrGuardian();
         if (block.timestamp > pendingGuardianExpiry) revert InvalidConfig();
-        if (pendingGuardian < address(0x100) || pendingGuardian == creator || pendingGuardian == operator) revert InvalidConfig(); // 15A recheck
+        if (pendingGuardian < address(0x100) || pendingGuardian == creator || pendingGuardian == operator
+            || pendingGuardian == hub || pendingGuardian == vaultFactory
+            || pendingGuardian == address(this)
+            || (quoteToken != address(0) && pendingGuardian == quoteToken)
+            || (token != address(0) && pendingGuardian == token)) revert InvalidConfig(); // 15A/FINAL-A recheck
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
         pendingGuardian = address(0);

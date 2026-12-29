@@ -22,7 +22,11 @@ def main() -> None:
     # deterministic "veil-demo-" (anyone could precompute/lock the same
     # salt and squat the predicted token). Explicit argv prefix remains
     # for reproducibility tests only; it is visible in the process list.
+    if len(sys.argv) > 2:
+        sys.exit("usage: mine_salt.py [seed-prefix]  (no prefix = secret entropy)")
     prefix = sys.argv[1] if len(sys.argv) > 1 else secrets.token_hex(16)
+    if not prefix:
+        sys.exit("BLOCKED: empty seed prefix would mine a publicly predictable salt")
     i = 0
     while True:
         i += 1

@@ -22,7 +22,7 @@ type ActionKey = "claim" | "sync";
 
 // --- Binding assertions (BUG-HUNT-10 High / clone-vault defence) ---
 // These constants mirror manifest.json match.bindings[0] for this artifact.
-// They MUST be updated together with manifest.json on every redeploy (v9):
+// They MUST be updated together with manifest.json on every redeploy:
 // a stale constant here disables claim (fail-closed), it never silently
 // blesses a different factory/token.
 // NOTE on material wording: manifest tokenAddresses is only a package
@@ -71,7 +71,7 @@ function isActionAvailableForPhase(action: ActionKey, phase: EpochPhase): boolea
 // zero-width/format chars, C0/C1 controls and Unicode tag chars can
 // visually reorder or spoof the amount line; unbounded length breaks
 // layout. Strip them by code point and cap at 16 chars.
-function sanitizeDisplaySymbol(raw: string | null | undefined): string {
+function sanitizeDisplaySymbol(raw: string | null | undefined, fallback = "quote"): string {
   const cleaned = [...(raw ?? "")]
     .filter((ch) => {
       const cp = ch.codePointAt(0) ?? 0;
@@ -84,7 +84,8 @@ function sanitizeDisplaySymbol(raw: string | null | undefined): string {
     })
     .join("")
     .trim();
-  return cleaned ? cleaned.slice(0, 16) : "quote";
+  // Cap by code point, not UTF-16 unit, so a surrogate pair is never split.
+  return cleaned ? [...cleaned].slice(0, 16).join("") : fallback;
 }
 
 function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -140,7 +141,7 @@ interface VaultSnapshot {
 
 function formatDateTime(timestamp?: bigint) {
   if (!timestamp || timestamp <= 0n) return "-";
-  return new Date(parseInt(timestamp.toString(), 10) * 1000).toLocaleString();
+  return new Date(parseInt(timestamp.toString(), 10) * 1000).toLocaleString(undefined, { timeZoneName: "short" });
 }
 
 export default function VeilVault(_props: VaultComponentProps) {
@@ -150,6 +151,7 @@ export default function VeilVault(_props: VaultComponentProps) {
   const host = readTaxVaultHostContext(context.host);
   const [snapshot, setSnapshot] = useState<VaultSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [activeAction, setActiveAction] = useState<ActionKey | null>(null);
   const [txState, setTxState] = useState<TxButtonState>("idle");
   const [epochIdInput, setEpochIdInput] = useState("");
@@ -242,7 +244,11 @@ export default function VeilVault(_props: VaultComponentProps) {
     ]);
     // 17C: factory provenance from chain via the vault's launcher,
     // not the host-supplied factoryAddress string.
-    const [launcherFactory, launcherToken] = launcher
+    // Only read provenance from the pinned launcher (the manifest-declared
+    // external contract) and only when this vault actually points at it;
+    // reading it for a clone vault would report the real launcher's
+    // factory as if it described the clone.
+    const [launcherFactory, launcherToken] = launcher && sameAddress(launcher, EXPECTED_LAUNCHER_ADDRESS)
       ? await Promise.all([
           sdk.readContract<Address>({ contract: "vault", address: EXPECTED_LAUNCHER_ADDRESS as Address, abi: launcherAbi, functionName: "vaultFactory" }).catch(() => null),
           sdk.readContract<Address>({ contract: "vault", address: EXPECTED_LAUNCHER_ADDRESS as Address, abi: launcherAbi, functionName: "token" }).catch(() => null),
@@ -273,6 +279,7 @@ export default function VeilVault(_props: VaultComponentProps) {
       .readContract<bigint>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "chainNow" })
       .catch(() => null);
     if (seq !== loadSeqRef.current) return;
+    setLoadFailed(false);
     if (chainNow !== null) setChainAnchor({ chainSeconds: Number(chainNow), localMs: Date.now() });
     setSnapshot({
       taxToken,
@@ -302,9 +309,11 @@ export default function VeilVault(_props: VaultComponentProps) {
   }, [context.vaultAddress, sdk]);
 
   useEffect(() => {
-    void loadData().catch(() => undefined); // preview host may not resolve the vault yet; metrics stay in loading state
+    // A failed load must surface as an error state, not eternal "loading":
+    // stale/absent amounts are honest only when labelled as unread.
+    void loadData().catch(() => setLoadFailed(true));
     const timer = setInterval(() => {
-      void loadData().catch(() => undefined);
+      void loadData().catch(() => setLoadFailed(true));
     }, 15000);
     return () => clearInterval(timer);
   }, [loadData, sdk.refetchNonce]);
@@ -355,6 +364,7 @@ export default function VeilVault(_props: VaultComponentProps) {
   // claimDigest() read; a disagreement disables claim (fake-RPC defence).
   useEffect(() => {
     if (selectedEpochId === null || !stealthValid) { setOnChainDigest(null); return; }
+    setOnChainDigest(null); // never compare against a previous input's digest
     let cancelled = false;
     void sdk
       .readContract<string>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "claimDigest", args: [selectedEpochId, stealth.trim() as Address] })
@@ -385,13 +395,13 @@ export default function VeilVault(_props: VaultComponentProps) {
     },
     {
       key: "token",
-      status: !context.tokenAddress
-        ? "unverified"
-        : EXPECTED_PROOF_TOKEN_ADDRESSES.some((a) => sameAddress(a, context.tokenAddress))
-          ? "verified"
-          : "mismatch",
+      // On-chain launcher.token() (read only via the pinned launcher)
+      // wins over the host string, same as factory above.
+      status: snapshot?.launcherToken
+        ? EXPECTED_PROOF_TOKEN_ADDRESSES.some((a) => sameAddress(a, snapshot.launcherToken)) ? "verified" : "mismatch"
+        : !context.tokenAddress ? "unverified" : EXPECTED_PROOF_TOKEN_ADDRESSES.some((a) => sameAddress(a, context.tokenAddress)) ? "unverified" : "mismatch",
       expected: EXPECTED_PROOF_TOKEN_ADDRESSES.join(", "),
-      actual: context.tokenAddress || "-",
+      actual: snapshot?.launcherToken || context.tokenAddress || "-",
     },
     {
       key: "vaultTaxToken",
@@ -491,7 +501,7 @@ export default function VeilVault(_props: VaultComponentProps) {
     // Freshness guard the contract cannot do: it does not know the holder's
     // wallet, this UI does. Stealth/ephemeral equal to the connected wallet
     // (or a known role/vault/token address) links the claim with certainty.
-    const linked = [context.userAddress, snapshot?.operator, snapshot?.guardian, context.vaultAddress, context.tokenAddress, context.factoryAddress, snapshot?.quoteToken]
+    const linked = [context.userAddress, snapshot?.operator, snapshot?.guardian, snapshot?.launcher, context.vaultAddress, context.tokenAddress, context.factoryAddress, snapshot?.quoteToken, EXPECTED_VAULT_ADDRESS, EXPECTED_LAUNCHER_ADDRESS, EXPECTED_FACTORY_ADDRESS]
       .filter(Boolean)
       .map((a) => String(a).toLowerCase());
     if (linked.includes(ephemeral.trim().toLowerCase()) || ephemeral.trim().toLowerCase() === stealth.trim().toLowerCase()) {
@@ -506,7 +516,10 @@ export default function VeilVault(_props: VaultComponentProps) {
       .split(/[\s,]+/)
       .map((part) => part.trim())
       .filter(Boolean);
-    if (proof.length === 0 || proof.some((part) => !/^0x[0-9a-fA-F]{64}$/.test(part))) {
+    const expectedDepth = claimEpoch && claimEpoch.id === epochId
+      ? (claimEpoch.info.leafCount > 1n ? (claimEpoch.info.leafCount - 1n).toString(2).length : 0)
+      : null;
+    if (proof.length === 0 || (expectedDepth !== null && proof.length !== expectedDepth) || proof.some((part) => !/^0x[0-9a-fA-F]{64}$/.test(part))) {
       setError(t("errors.invalidProof"));
       return;
     }
@@ -666,7 +679,7 @@ export default function VeilVault(_props: VaultComponentProps) {
                   <span className={check.status === "mismatch" ? "font-bold text-red-400" : check.status === "verified" ? "font-semibold text-emerald-300" : "font-semibold text-amber-300"}>
                     {check.status === "verified" ? t("binding.verified") : check.status === "mismatch" ? t("binding.mismatch") : t("binding.unverified")}
                   </span>
-                  <span className="font-medium text-[#7c8899]">{check.key === "chain" ? t("binding.chain") : check.key === "factory" ? t("binding.factory") : check.key === "token" ? t("binding.token") : check.key === "vaultTaxToken" ? t("binding.vaultTaxToken") : t("binding.vault")}</span>
+                  <span className="font-medium text-[#7c8899]">{check.key === "chain" ? t("binding.chain") : check.key === "factory" ? t("binding.factory") : check.key === "token" ? t("binding.token") : check.key === "vaultTaxToken" ? t("binding.vaultTaxToken") : check.key === "launcher" ? t("binding.launcher") : t("binding.vault")}</span>
                   <span className="min-w-0 break-all font-mono text-[#c8dcff]">{check.actual}</span>
                   {check.expected !== "-" ? <span className="min-w-0 break-all font-mono text-[#5a6678]">({t("binding.expected")}: {check.expected})</span> : null}
                 </div>
@@ -674,6 +687,7 @@ export default function VeilVault(_props: VaultComponentProps) {
             </div>
             <p className="mt-2 text-xs font-medium leading-5 text-[#7c8899]">{t("binding.proofTokenNote")}</p>
           </div>
+          {loadFailed ? <Alert tone="danger">{t("errors.loadFailed")}</Alert> : null}
           {error ? <Alert tone="danger">{error}</Alert> : null}
 
           <div className="grid min-w-0 [&>*]:min-w-0 grid-cols-2 overflow-hidden rounded-[14px] border border-white/10 sm:rounded-[16px] lg:grid-cols-4">
@@ -686,7 +700,7 @@ export default function VeilVault(_props: VaultComponentProps) {
             <div className="min-w-0 border-l border-white/10 bg-[#0e141d] p-3 lg:border-r">
               <div className="truncate text-xs font-medium text-[#7c8899]">{t("labels.token")}</div>
               <div className="mt-2 min-w-0 text-sm font-semibold leading-tight text-[#eaf1f8]">
-                <AddressLink address={context.tokenAddress} explorerBaseUrl={context.explorerBaseUrl} label={context.tokenSymbol ? sanitizeDisplaySymbol(context.tokenSymbol) : context.tokenSymbol} />
+                <AddressLink address={context.tokenAddress} explorerBaseUrl={context.explorerBaseUrl} label={context.tokenSymbol ? sanitizeDisplaySymbol(context.tokenSymbol, "token") : context.tokenSymbol} />
               </div>
             </div>
             <div className="min-w-0 border-t border-white/10 bg-[#0e141d] p-3 sm:border-l lg:border-l-0 lg:border-t-0 lg:border-r">
@@ -749,7 +763,7 @@ export default function VeilVault(_props: VaultComponentProps) {
                     [t("preview.epochId"), selectedEpochId !== null ? selectedEpochId.toString() : "-"],
                     [t("preview.stealth"), stealthValid ? stealth.trim() : "-"],
                     [t("preview.ephemeral"), ephemeralValid ? ephemeral.trim() : "-"],
-                    [t("labels.denomination"), claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? `${formatTokenAmount(claimEpoch.info.denomination, quoteDecimals, 6)} ${quoteSymbol}` : "-"],
+                    [t("labels.denomination"), snapshot && claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? `${formatTokenAmount(claimEpoch.info.denomination, quoteDecimals, 6)} ${quoteSymbol}` : "-"],
                     [t("labels.deadline"), claimEpoch && selectedEpochId !== null && claimEpoch.id === selectedEpochId ? formatDateTime(claimEpoch.info.deadline) : "-"],
                     [t("preview.digest"), localDigest ?? t("preview.digestPending")],
                   ].map(([label, value]) => (
@@ -762,7 +776,7 @@ export default function VeilVault(_props: VaultComponentProps) {
                 {digestMismatch ? <p role="alert" className="text-xs font-bold leading-5 text-red-400">{t("errors.digestMismatch")}</p> : null}
                 <p className="text-xs font-semibold leading-5 text-red-300">{t("preview.noPrivateKey")}</p>
                 <p className="text-xs font-medium leading-5 text-amber-100/90">{t("preview.rawHashWarning")}</p>
-                <p className="text-xs font-medium leading-5 text-[#7c8899]">{t("preview.eip712NotImplemented")}</p>
+                <p className="text-xs font-medium leading-5 text-[#7c8899]">{t("preview.eip712Required")}</p>
                 <label className="flex min-w-0 items-start gap-2 text-xs font-semibold leading-5 text-[#eaf1f8]">
                   <input
                     type="checkbox"

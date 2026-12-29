@@ -104,6 +104,8 @@ contract AtkPortal {
     address public guardianHelper;
     // BUG-HUNT-12A: simulate a Portal/pool that shortchanges the creator
     // buy (ignoring minOutputAmount) to prove the launcher's own floor.
+    bool public zeroPool; // FINAL-A: Portal returning a zero pool
+    function setZeroPool(bool z) external { zeroPool = z; }
     uint256 public boughtOverride;
     bool public useBoughtOverride;
     uint256 public lastMinOutput;
@@ -141,7 +143,8 @@ contract AtkPortal {
         }
         AtkERC20 t = hookToken ? AtkERC20(address(new AtkHookERC20())) : new AtkERC20();
         token = address(t);
-        pool = address(uint160(uint256(keccak256(abi.encode(p.salt, "pool", launchCalls)))));
+        pool = zeroPool ? address(0)
+            : address(uint160(uint256(keccak256(abi.encode(p.salt, "pool", launchCalls)))));
         if (p.creatorBuyQuote > 0) {
             // Live v10 bought 449,436.796 / 1,000,000 supply (44.94%).
             t.mint(msg.sender, useBoughtOverride ? boughtOverride : p.totalSupply * 449 / 1000);
@@ -2430,6 +2433,263 @@ contract VeilAttackTest {
         vaultFactory.newVault(address(0x7A17), address(launcher), 0, abi.encode(p, d));
     }
 
+    // ---- FINAL-A: beacon born pointing at a proxy / frozen owner ----
+    function test_atk18_beaconBornPointingAtProxyRejected() public {
+        (, VeilVault vault) = _launch(keccak256("atk18beacon"), 3 ether);
+        // Pre-fix the constructor accepted a live proxy as the initial
+        // implementation (kind/layout/initialized all forward), letting
+        // the inner beacon's owner upgrade this fleet past the outer
+        // beacon's owner + layout pin.
+        try new VeilBeacon(address(vault), address(this), keccak256("VeilVault")) {
+            revert("beacon born pointing at proxy must revert");
+        } catch {}
+        VeilVault impl = new VeilVault();
+        try new VeilBeacon(address(impl), address(impl), keccak256("VeilVault")) {
+            revert("beacon owner==impl must revert");
+        } catch {}
+        // A fresh implementation with a real owner still constructs.
+        VeilBeacon b = new VeilBeacon(address(impl), address(this), keccak256("VeilVault"));
+        require(b.implementation() == address(impl) && b.owner() == address(this), "beacon born sane");
+        require(b.expectedKind() == keccak256("VeilVault"), "kind pinned");
+        require(b.expectedLayout() == impl.veilStorageLayout(), "layout pinned");
+        // Direct upgradeTo by a non-owner reverts (factory is the owner
+        // of the production beacons; guardian acts through it).
+        VeilBeacon prodBeacon = vaultFactory.beacon();
+        avm.prank(alice);
+        avm.expectRevert();
+        prodBeacon.upgradeTo(address(impl));
+    }
+
+    // ---- FINAL-A: vault quote == tax token rejected at initialize ----
+    function test_atk18_vaultTaxEqualsQuoteRejected() public {
+        (VeilLauncher launcher,) = _launch(keccak256("atk18taxquote"), 3 ether);
+        address token = launcher.token();
+        bytes memory init = abi.encodeCall(VeilVault.initialize,
+            (token, token, address(launcher), operator, guardian, 7 days));
+        address beaconAddr = address(vaultFactory.beacon());
+        try new VeilBeaconProxy(beaconAddr, init) {
+            revert("tax==quote vault must revert");
+        } catch {}
+    }
+
+    // ---- FINAL-A: clone launcher bounds/separation in initialize ----
+    function test_atk18_cloneLauncherBoundsAndSeparation() public {
+        VeilConfig memory c = _config(keccak256("atk18clone1"), 3 ether);
+        c.claimDays = 1; // factory rejects; clone init must too
+        address beaconAddr = address(launcherFactory.beacon());
+        bytes memory init = abi.encodeCall(VeilLauncher.initialize,
+            (address(portal), creator, guardian, address(vaultFactory), c));
+        try new VeilBeaconProxy{value: 0.005 ether}(beaconAddr, init) {
+            revert("clone claimDays=1 must revert");
+        } catch {}
+        c = _config(keccak256("atk18clone2"), 3 ether);
+        c.saleDays = 31;
+        init = abi.encodeCall(VeilLauncher.initialize,
+            (address(portal), creator, guardian, address(vaultFactory), c));
+        try new VeilBeaconProxy{value: 0.005 ether}(beaconAddr, init) {
+            revert("clone saleDays=31 must revert");
+        } catch {}
+        c = _config(keccak256("atk18clone3"), 3 ether);
+        init = abi.encodeCall(VeilLauncher.initialize,
+            (address(portal), creator, address(portal), address(vaultFactory), c));
+        try new VeilBeaconProxy{value: 0.005 ether}(beaconAddr, init) {
+            revert("clone guardian=hub must revert");
+        } catch {}
+    }
+
+    // ---- FINAL-A: invalid UTF-8 identity strings rejected ----
+    function test_atk18_invalidUtf8IdentityRejected() public {
+        string[4] memory bad = [
+            string(bytes(hex"fffe")),        // invalid lead bytes
+            string(bytes(hex"c080")),        // overlong NUL
+            string(bytes(hex"eda080")),      // surrogate U+D800
+            string(bytes(hex"e99a"))         // truncated sequence
+        ];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            VeilConfig memory c = _config(keccak256(abi.encode("atk18utf", i)), 3 ether);
+            c.name = bad[i];
+            avm.prank(creator);
+            avm.expectRevert();
+            portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        }
+        // Legit multibyte (CJK + emoji) still creates.
+        VeilConfig memory ok = _config(keccak256("atk18utfok"), 3 ether);
+        ok.name = unicode"Veil 隐私 🦊";
+        ok.symbol = unicode"隐私";
+        avm.prank(creator);
+        address launcher = portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(ok));
+        require(VeilLauncher(payable(launcher)).initialized(), "multibyte launcher created");
+    }
+
+    // ---- FINAL-A: launcher token reads are gas-capped / bomb-proof ----
+    function test_atk18_launcherBalanceOfGasBurnBounded() public {
+        AtkGasQuoteERC20 q = new AtkGasQuoteERC20();
+        VeilConfig memory c = _config(keccak256("atk18gasquote"), 1600 ether);
+        c.quoteToken = address(q);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(c))));
+        q.mint(alice, 2000 ether);
+        avm.prank(alice);
+        q.approve(address(launcher), 2000 ether);
+        avm.prank(alice);
+        launcher.contributeQuote(1 ether);
+        avm.prank(creator);
+        launcher.cancel();
+        // Armed balanceOf burns all forwarded gas / return-bombs.
+        // Pre-fix the interface call consumed the whole stipend;
+        // post-fix the capped read fails fast and the refund right
+        // is preserved for a later retry.
+        for (uint8 mode = 1; mode <= 2; ++mode) {
+            q.setBalanceMode(mode);
+            uint256 g0 = gasleft();
+            avm.prank(alice);
+            (bool ok,) = address(launcher).call{gas: 1_000_000}(
+                abi.encodeWithSelector(VeilLauncher.refund.selector));
+            uint256 used = g0 - gasleft();
+            require(!ok, "refund against broken quote reverts");
+            require(used < 400_000, "refund gas bounded despite burning balanceOf");
+            require(launcher.contributions(alice) == 1 ether, "contribution preserved");
+        }
+        q.setBalanceMode(0);
+        avm.prank(alice);
+        launcher.refund();
+        require(q.balanceOf(alice) == 2000 ether, "refund lands after quote recovers");
+    }
+
+    // ---- FINAL-A: factory creator/operator separation completion ----
+    function test_atk18_factoryCreatorOperatorSeparation() public {
+        avm.deal(address(portal), 10 ether);
+        VeilConfig memory c = _config(keccak256("atk18creatorhub"), 3 ether);
+        avm.prank(address(portal));
+        avm.expectRevert();
+        launcherFactory.newLauncher{value: 0.005 ether}(address(portal), abi.encode(c));
+        avm.prank(address(portal));
+        avm.expectRevert();
+        launcherFactory.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+    function test_atk18_vaultFactoryOperatorSeparation() public {
+        avm.deal(address(portal), 10 ether);
+        (VeilLauncher launcher,) = _launch(keccak256("atk18opsep"), 3 ether);
+        CreateTaxTokenParams memory p;
+        p.totalSupply = 1_000_000 ether; p.poolToken = p.totalSupply;
+        p.poolQuote = 1 ether; p.creatorBuyQuote = 1 ether;
+        p.feeConfigs = new FeeConfig[](1);
+        bytes memory vaultData = abi.encode(address(launcher), address(launcherFactory), uint16(7), address(0));
+        p.feeConfigs[0] = FeeConfig({feeType: FeeSlotType.VAULT, bps: 9000,
+            configData: abi.encode(FeeConfigVault({vaultFactory: address(vaultFactory), vaultData: vaultData}))});
+        Distribution memory d;
+        avm.prank(address(portal));
+        avm.expectRevert();
+        vaultFactory.newVault(address(0x7A18), address(launcher), 0, abi.encode(p, d));
+    }
+
+    // ---- FINAL-A: zero pool from Portal is not a launch ----
+    function test_atk18_zeroPoolLaunchReverts() public {
+        portal.setZeroPool(true);
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("atk18zeropool"), 3 ether)))));
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.contribute{value: 3 ether}();
+        require(!launcher.launched() && launcher.raised() == 0, "zero-pool launch rolled back");
+        portal.setZeroPool(false);
+    }
+
+    // ---- FINAL-A: launcher guardian cannot rotate onto the token ----
+    function test_atk18_launcherGuardianRotationToTokenRejected() public {
+        (VeilLauncher launcher,) = _launch(keccak256("atk18gtoken"), 3 ether);
+        address tokenAddr = launcher.token();
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcher.rotateGuardian(tokenAddr);
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcher.cancelGuardianRotation(); // no pending proposal
+    }
+
+    // ---- FINAL-A: entry-point coverage (views, guards, getters) ----
+    function test_atk18_entryCoverageViews() public {
+        (VeilLauncher launcher, VeilVault vault) = _launch(keccak256("atk18views"), 3 ether);
+        require(launcher.poolQuoteAmount() == 1.5 ether, "pool half");
+        require(launcher.creatorBuyAmount() == 1.5 ether, "buy half");
+        require(launcher.initialized() && vault.initialized(), "initialized true");
+        require(launcher.veilKind() == keccak256("VeilLauncher"), "launcher kind");
+        require(vault.veilKind() == keccak256("VeilVault"), "vault kind");
+        require(vault.veilStorageLayout() == vaultFactory.beacon().expectedLayout(), "vault layout pin");
+        require(launcher.veilStorageLayout() == launcherFactory.beacon().expectedLayout(), "launcher layout pin");
+        bytes32 ds = keccak256(abi.encode(
+            keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+            keccak256(bytes("VeilVault")), keccak256(bytes("1")), block.chainid, address(vault)));
+        require(vault.domainSeparator() == ds, "domain separator recomputes");
+        require(vault.nullifierOf(1, alice) ==
+            keccak256(abi.encode(address(vault), block.chainid, uint256(1), alice)), "nullifier recomputes");
+        require(vault.leafOf(1, alice) ==
+            keccak256(abi.encode(block.chainid, address(vault), uint256(1), alice)), "leaf recomputes");
+        require(vault.isStandardDenomination(5) && !vault.isStandardDenomination(3)
+            && !vault.isStandardDenomination(0), "denomination table");
+        require(VeilBeaconProxy(payable(address(vault))).beacon() == address(vaultFactory.beacon()),
+            "proxy beacon getter");
+        require(vaultFactory.hub() == address(portal) && vaultFactory.guardian() == guardian
+            && vaultFactory.launcherFactory() == address(launcherFactory), "vault factory getters");
+        require(launcherFactory.hub() == address(portal)
+            && launcherFactory.pairedVaultFactory() == address(vaultFactory), "launcher factory getters");
+        // Native-quote launcher: clearHubAllowance is ERC20-only.
+        avm.expectRevert();
+        launcher.clearHubAllowance();
+        // Plain BNB to a launcher reverts (no receive); to the vault it
+        // is revenue recognised by sync.
+        (bool okL,) = address(launcher).call{value: 0.1 ether}("");
+        require(!okL, "launcher rejects plain BNB");
+        uint256 before = vault.unallocated();
+        (bool okV,) = address(vault).call{value: 0.25 ether}("");
+        require(okV, "vault receives native revenue");
+        vault.sync();
+        require(vault.unallocated() == before + 0.25 ether, "sync credits native delta");
+        // Wrong-mode contributions revert.
+        avm.prank(alice);
+        avm.expectRevert();
+        launcher.contributeQuote(1 ether);
+        // Factory cancel with no pending proposal reverts (both).
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.cancelGuardianRotation();
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcherFactory.cancelGuardianRotation();
+    }
+
+    function test_atk18_entryCoverageRecipientGuards() public {
+        avm.prank(creator);
+        VeilLauncher launcher = VeilLauncher(payable(portal.newLauncher{value: 0.005 ether}(
+            address(launcherFactory), abi.encode(_config(keccak256("atk18recip"), 4 ether)))));
+        avm.prank(alice);
+        launcher.contribute{value: 1 ether}();
+        // contribute() is the native path; it works pre-cancel, and
+        // refundTo refuses zero/precompile/hub/self recipients.
+        avm.prank(creator);
+        launcher.cancel();
+        address[4] memory bad = [address(0), address(0x42), address(portal), address(launcher)];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            avm.prank(alice);
+            avm.expectRevert();
+            launcher.refundTo(bad[i]);
+        }
+        avm.prank(alice);
+        launcher.refundTo(address(0xBEEF18));
+        require(address(0xBEEF18).balance == 1 ether, "refund to chosen recipient");
+        // Contributor-claim recipient guard on a launched launcher.
+        (VeilLauncher launchedLauncher,) = _launch(keccak256("atk18recip2"), 3 ether);
+        avm.prank(alice);
+        avm.expectRevert();
+        launchedLauncher.claimContributorTo(address(0x42));
+        avm.prank(alice);
+        launchedLauncher.claimContributorTo(address(0xBEEF19));
+        require(AtkERC20(launchedLauncher.token()).balanceOf(address(0xBEEF19)) > 0,
+            "contributor allocation to chosen recipient");
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.
@@ -2497,4 +2757,34 @@ contract AtkGasLauncher {
     function creator() external view returns (address) { _maybeBurn(); return address(0xC14); }
     function hub() external view returns (address) { _maybeBurn(); return address(0xC15); }
     function vaultFactory() external view returns (address) { _maybeBurn(); return address(0xC16); }
+}
+
+/// @dev FINAL-A: ERC20 quote whose balanceOf burns gas / return-bombs
+///      once armed; transfer paths stay honest so only the launcher's
+///      balance measurements are under attack.
+contract AtkGasQuoteERC20 {
+    uint8 public balanceMode; // 0 normal, 1 burn, 2 return-bomb
+    mapping(address => uint256) public balanceOfMap;
+    mapping(address => mapping(address => uint256)) public allowance;
+    function setBalanceMode(uint8 m) external { balanceMode = m; }
+    function mint(address to, uint256 amount) external { balanceOfMap[to] += amount; }
+    function decimals() external pure returns (uint8) { return 18; }
+    function balanceOf(address a) external view returns (uint256) {
+        if (balanceMode == 1) { assembly { for { } 1 { } { } } }
+        if (balanceMode == 2) { assembly { return(0, 1048576) } }
+        return balanceOfMap[a];
+    }
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount; return true;
+    }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOfMap[msg.sender] >= amount, "bal");
+        balanceOfMap[msg.sender] -= amount; balanceOfMap[to] += amount; return true;
+    }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(balanceOfMap[from] >= amount, "bal");
+        require(allowance[from][msg.sender] >= amount, "allow");
+        allowance[from][msg.sender] -= amount;
+        balanceOfMap[from] -= amount; balanceOfMap[to] += amount; return true;
+    }
 }
