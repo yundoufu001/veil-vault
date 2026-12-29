@@ -9,3 +9,6 @@ claim-output.json
 __pycache__/
 *.pyc
 contracts/claim-output.json
+claim-pending.json
+contracts/claim-pending.json
+*proof-package*.json

@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0x74d4b49a0bA0766b2Cdc18EfECAeA5DEe3BCDe47";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x9dad69c1953aeE1a299C936979cF220Cdf457777"];
+const EXPECTED_FACTORY_ADDRESS = "0x2190C8543De036DF5401C14B64a922244e305044";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x2019bfceB0bC3B95A762Ed6d2B9f6A7Abee27777"];
 // manifest.json carries no vault address, so vault-vs-manifest cannot be
 // asserted from props; it is reported as unverified, never as verified.
 
@@ -63,17 +63,31 @@ type BindingStatus = "verified" | "mismatch" | "unverified";
 interface BindingCheck { key: string; status: BindingStatus; expected: string; actual: string; }
 
 // Local recomputation of VeilVault.claimDigest so the preview never has to
-// trust an RPC/host-supplied digest (raw-hash blind-signing defence):
-// keccak256("\x19Ethereum Signed Message:\n32" ++
-//   keccak256(abi.encode(vault, chainId, epochId, stealthRecipient)))
+// trust an RPC/host-supplied digest. BUG-HUNT-13C: EIP-712 typed data
+// (domain VeilVault/1, Claim(epochId, stealthRecipient)); wallets render
+// the fields via eth_signTypedData_v4 instead of a bare hash. Legacy
+// personal_sign digests do not verify against this version.
 function computeClaimDigest(vault: string, epochId: bigint, stealth: string): string {
-  const inner = keccak256(
+  const hashText = (text: string) => keccak256(encodePacked(["string"], [text]));
+  const domainSeparator = keccak256(
     encodeAbiParameters(
-      [{ type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "address" }],
-      [vault as Address, BigInt(EXPECTED_CHAIN_ID), epochId, stealth as Address],
+      [{ type: "bytes32" }, { type: "bytes32" }, { type: "bytes32" }, { type: "uint256" }, { type: "address" }],
+      [
+        hashText("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+        hashText("VeilVault"),
+        hashText("1"),
+        BigInt(EXPECTED_CHAIN_ID),
+        vault as Address,
+      ],
     ),
   );
-  return keccak256(encodePacked(["string", "bytes32"], ["\x19Ethereum Signed Message:\n32", inner]));
+  const structHash = keccak256(
+    encodeAbiParameters(
+      [{ type: "bytes32" }, { type: "uint256" }, { type: "address" }],
+      [hashText("Claim(uint256 epochId,address stealthRecipient)"), epochId, stealth as Address],
+    ),
+  );
+  return keccak256(encodePacked(["bytes2", "bytes32", "bytes32"], ["0x1901", domainSeparator, structHash]));
 }
 
 interface VaultSnapshot {

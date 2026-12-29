@@ -26,4 +26,6 @@ export const vaultAbi = parseAbi([
   "function cancelGuardianRotation()",
   "function minDenomination() view returns (uint256)",
   "function MAX_LEAVES() view returns (uint256)",
+  "function domainSeparator() view returns (bytes32)",
+  "function veilStorageLayout() view returns (bytes32)",
 ]);

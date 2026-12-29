@@ -447,9 +447,16 @@ contract VeilAttackTest {
         AtkClaimReenterer r = new AtkClaimReenterer();
         bytes memory sig = _sig(pks[0], vault, epochId, address(r));
         r.arm(vault, epochId, eph[0], proof, sig);
+        // BUG-HUNT-13B: code-bearing stealth recipients are rejected
+        // outright, so native-payout recipient reentrancy is unreachable;
+        // the nonReentrant lock still guards ERC20-quote hook reentry.
+        avm.expectRevert();
         vault.claim(epochId, eph[0], address(r), proof, sig);
-        require(address(r).balance == 0.2 ether, "paid exactly once");
+        require(address(r).balance == 0, "contract stealth unpaid");
         require(!r.claimReentrySucceeded() && !r.syncReentrySucceeded(), "reentry blocked");
+        address stealth = address(0x57EA19);
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        require(stealth.balance == 0.2 ether, "paid exactly once");
         require(vault.accounted() == address(vault).balance, "conservation");
     }
 
@@ -2012,4 +2019,172 @@ contract VeilAttackTest {
         avm.prank(operator);
         vault.openEpoch(root, keccak256("leaf-list"), 0.2 ether, 16);
     }
+
+    // ---- BUG-HUNT-13B: code-bearing stealth (contract / EIP-7702 sweeper) ----
+    // A stealth recipient with code executes that code on native payout:
+    // a sweeper delegate forwards the denomination to an attacker in the
+    // same tx, and the nullifier is burned. Fresh stealth = plain EOA.
+    function test_atk13_codeBearingStealthRejected() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13sweeper"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        AtkSweeper sweeper = new AtkSweeper(address(0xBAD13));
+        bytes memory sig = _sig(pks[0], vault, epochId, address(sweeper));
+        avm.expectRevert();
+        vault.claim(epochId, eph[0], address(sweeper), proof, sig);
+        require(address(0xBAD13).balance == 0, "sweeper got nothing");
+        require(!vault.stealthClaimed(address(sweeper)), "stealth not burned");
+        // Same ephemeral re-signs to a plain EOA stealth and claims.
+        address stealth = address(0x57EA13);
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        require(stealth.balance == 0.2 ether, "EOA stealth paid");
+    }
+    function test_atk13_delegatedStealthDesignatorRejected() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13-7702"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        AtkSweeper sweeper = new AtkSweeper(address(0xBAD14));
+        address stealth = address(0x57EA14);
+        // EIP-7702 delegation designator: 0xef0100 || delegate (23 bytes).
+        avm.etch(stealth, abi.encodePacked(bytes3(0xef0100), address(sweeper)));
+        require(stealth.code.length == 23, "designator etched");
+        bytes memory sig = _sig(pks[0], vault, epochId, stealth);
+        avm.expectRevert();
+        vault.claim(epochId, eph[0], stealth, proof, sig);
+        require(address(0xBAD14).balance == 0, "delegate swept nothing");
+        // Clearing the delegation restores claimability with the same sig.
+        avm.etch(stealth, "");
+        vault.claim(epochId, eph[0], stealth, proof, sig);
+        require(stealth.balance == 0.2 ether, "undelegated stealth paid");
+    }
+    function test_atk13_codeBearingEphemeralRejected() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13ephcode"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        AtkSweeper sweeper = new AtkSweeper(address(0xBAD15));
+        avm.etch(eph[0], abi.encodePacked(bytes3(0xef0100), address(sweeper)));
+        address stealth = address(0x57EA15);
+        bytes memory sig = _sig(pks[0], vault, epochId, stealth);
+        avm.expectRevert();
+        vault.claim(epochId, eph[0], stealth, proof, sig);
+        avm.etch(eph[0], "");
+        vault.claim(epochId, eph[0], stealth, proof, sig);
+        require(stealth.balance == 0.2 ether, "plain ephemeral paid");
+    }
+    // Documented: 1-wei dust marking cannot be stopped on-chain without
+    // converting marking into claim DoS (front-run dust -> balance check
+    // reverts). Tooling must check stealth history before signing instead.
+    function test_atk13_dustMarkedStealthStillClaims_documented() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13dust"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA16);
+        avm.deal(address(0xBAD16), 1 ether);
+        avm.prank(address(0xBAD16));
+        (bool ok,) = stealth.call{value: 1}("");
+        require(ok && stealth.balance == 1, "dust landed");
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        require(stealth.balance == 0.2 ether + 1, "marked stealth still paid");
+    }
+    // Documented: anyone may relay (by design); a stranger front-running
+    // the mempool claim forces its timing but cannot redirect payment.
+    function test_atk13_frontRunRelayCannotRedirect_documented() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13relay"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA17);
+        bytes memory sig = _sig(pks[0], vault, epochId, stealth);
+        avm.prank(address(0xBAD17));
+        vault.claim(epochId, eph[0], stealth, proof, sig);
+        require(stealth.balance == 0.2 ether, "stealth paid, not relayer");
+        require(address(0xBAD17).balance == 0, "relayer gained nothing");
+    }
+
+    // ---- BUG-HUNT-13C: beacon upgrade storage-layout fingerprint ----
+    function test_atk13_shiftedLayoutUpgradeRejected() public {
+        (, VeilVault vault) = _launch(keccak256("atk13layout"), 3 ether);
+        AtkShiftedVaultImpl shifted = new AtkShiftedVaultImpl();
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.upgradeVaultImplementation(address(shifted));
+        require(vault.operator() == operator, "operator slot intact");
+        AtkShiftedLauncherImpl shiftedL = new AtkShiftedLauncherImpl();
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcherFactory.upgradeLauncherImplementation(address(shiftedL));
+    }
+    function test_atk13_layoutlessImplUpgradeRejected() public {
+        AtkLayoutlessVaultImpl impl = new AtkLayoutlessVaultImpl();
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.upgradeVaultImplementation(address(impl));
+    }
+    function test_atk13_upgradePreservesState() public {
+        (VeilVault vault, uint256 epochId,,,) = _fundedEpoch(keccak256("atk13upstate"), 20 ether, 0.2 ether);
+        VeilVault impl = new VeilVault();
+        avm.prank(guardian);
+        vaultFactory.upgradeVaultImplementation(address(impl));
+        require(vault.operator() == operator && vault.guardian() == guardian, "roles preserved");
+        require(vault.epochCount() == epochId && vault.unallocated() == 20 ether - 3.2 ether, "epoch state preserved");
+        VeilLauncher limpl = new VeilLauncher();
+        avm.prank(guardian);
+        launcherFactory.upgradeLauncherImplementation(address(limpl));
+    }
+
+    // ---- BUG-HUNT-13C: EIP-712 claim digest (typed-data, domain-bound) ----
+    function test_atk13_eip712DigestDomainBound() public {
+        (VeilVault vault, uint256 epochId, address[] memory eph, uint256[] memory pks, bytes32[] memory proof) =
+            _fundedEpoch(keccak256("atk13eip712"), 20 ether, 0.2 ether);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA18);
+        bytes32 domainSeparator = keccak256(abi.encode(
+            keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+            keccak256(bytes("VeilVault")), keccak256(bytes("1")), block.chainid, address(vault)));
+        bytes32 structHash = keccak256(abi.encode(
+            keccak256("Claim(uint256 epochId,address stealthRecipient)"), epochId, stealth));
+        bytes32 expected = keccak256(abi.encodePacked(bytes2(0x1901), domainSeparator, structHash));
+        require(vault.claimDigest(epochId, stealth) == expected, "EIP-712 digest");
+        // Legacy personal_sign digest signature must no longer verify.
+        bytes32 legacyInner = keccak256(abi.encode(address(vault), block.chainid, epochId, stealth));
+        bytes32 legacyDigest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", legacyInner));
+        (uint8 v, bytes32 r, bytes32 s) = avm.sign(pks[0], legacyDigest);
+        avm.expectRevert();
+        vault.claim(epochId, eph[0], stealth, proof, abi.encodePacked(r, s, v));
+        // Typed-data digest signature pays.
+        vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
+        require(stealth.balance == 0.2 ether, "EIP-712 claim paid");
+    }
+}
+
+/// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.
+contract AtkSweeper {
+    address public immutable loot;
+    constructor(address loot_) { loot = loot_; }
+    receive() external payable {
+        (bool ok,) = loot.call{value: msg.value}("");
+        require(ok, "sweep");
+    }
+}
+/// @dev BUG-HUNT-13C: same kind + disabled initializer, shifted layout.
+contract AtkShiftedVaultImpl {
+    uint256 public inserted;
+    address public taxToken;
+    bool internal _initialized = true;
+    function initialized() external payable returns (bool) { return _initialized; }
+    function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
+    function veilStorageLayout() external pure returns (bytes32) { return keccak256("shifted-vault-layout"); }
+}
+contract AtkShiftedLauncherImpl {
+    uint256 public inserted;
+    address public hub;
+    bool internal _initialized = true;
+    function initialized() external payable returns (bool) { return _initialized; }
+    function veilKind() external pure returns (bytes32) { return keccak256("VeilLauncher"); }
+    function veilStorageLayout() external pure returns (bytes32) { return keccak256("shifted-launcher-layout"); }
+}
+/// @dev BUG-HUNT-13C: kind + initializer only, no layout fingerprint.
+contract AtkLayoutlessVaultImpl {
+    bool internal _initialized = true;
+    function initialized() external payable returns (bool) { return _initialized; }
+    function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
 }

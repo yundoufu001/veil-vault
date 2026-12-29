@@ -15,11 +15,13 @@ pragma solidity ^0.8.26;
 interface IVeilKind { function veilKind() external pure returns (bytes32); }
 interface IVeilInitialized { function initialized() external view returns (bool); }
 interface IVeilProxyBeacon { function beacon() external view returns (address); }
+interface IVeilLayout { function veilStorageLayout() external pure returns (bytes32); }
 
 contract VeilBeacon {
     address public implementation;
     address public immutable owner; // the factory; guardian acts through it
     bytes32 public immutable expectedKind;
+    bytes32 public immutable expectedLayout;
 
     event Upgraded(address indexed implementation);
 
@@ -29,6 +31,7 @@ contract VeilBeacon {
     error KindMismatch();
     error ImplNotDisabled();
     error ImplIsProxy();
+    error LayoutMismatch();
 
     constructor(address implementation_, address owner_, bytes32 expectedKind_) {
         if (implementation_ == address(0) || owner_ == address(0)) revert ZeroAddress();
@@ -41,6 +44,9 @@ contract VeilBeacon {
         implementation = implementation_;
         owner = owner_;
         expectedKind = expectedKind_;
+        // BUG-HUNT-13C: pin the first implementation's storage-layout
+        // fingerprint; upgrades must match it (see VeilVault).
+        expectedLayout = _layoutOf(implementation_);
         emit Upgraded(implementation_);
     }
 
@@ -62,8 +68,18 @@ contract VeilBeacon {
             if (b != address(0)) revert ImplIsProxy();
         } catch {}
         _requireDisabledImpl(newImplementation);
+        if (_layoutOf(newImplementation) != expectedLayout) revert LayoutMismatch();
         implementation = newImplementation;
         emit Upgraded(newImplementation);
+    }
+
+    function _layoutOf(address impl) internal pure returns (bytes32) {
+        try IVeilLayout(impl).veilStorageLayout() returns (bytes32 layout) {
+            if (layout == bytes32(0)) revert LayoutMismatch();
+            return layout;
+        } catch {
+            revert LayoutMismatch();
+        }
     }
 
     function _requireDisabledImpl(address impl) internal view {

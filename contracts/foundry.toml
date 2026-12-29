@@ -12,3 +12,6 @@ via_ir = true
 
 [fuzz]
 runs = 256
+# BUG-HUNT-13A: pin the fuzz seed so a fresh clone reproduces the same
+# fuzz cases (forge 1.5.1-stable is the version used; see README).
+seed = "0x13"

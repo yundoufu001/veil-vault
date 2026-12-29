@@ -169,16 +169,54 @@ def main():
         sys.exit("BLOCKED: stealth already claimed on-chain. Do NOT delete "
                  f"{stealth_path}: it may hold claimed funds. Check its balance; "
                  "for a further claim use a new epoch/vault stealth file.")
+    # BUG-HUNT-13B: stealth/ephemeral freshness gate before signing.
+    # On-chain, code-bearing stealth/ephemeral now reverts (sweeper
+    # delegate), but dust-marking (1 wei to a stealth address seen in a
+    # dry-run log / mempool) cannot be rejected on-chain without turning
+    # marking into claim DoS. Check history here instead: a marked
+    # stealth is rotated by renaming its key file (never deleting it --
+    # it may hold the dust) and re-running for a fresh address.
+    eph_code = w3.eth.get_code(eph.address)
+    if len(eph_code) != 0:
+        sys.exit("BLOCKED: ephemeral address carries code (EIP-7702 delegation "
+                 "or contract); undelegate it or use another ephemeral -- "
+                 "the vault rejects code-bearing ephemerals")
+    stealth_code = w3.eth.get_code(stealth.address)
+    stealth_nonce = w3.eth.get_transaction_count(stealth.address)
+    stealth_balance = w3.eth.get_balance(stealth.address)
+    if len(stealth_code) != 0:
+        sys.exit("BLOCKED: stealth address carries code (EIP-7702 delegation "
+                 "or contract); a sweeper delegate would forward the "
+                 "denomination in the claim tx. Undelegate, or rename "
+                 f"{stealth_path} aside (do not delete) and re-run")
+    if (stealth_nonce != 0 or stealth_balance != 0) and "--allow-marked-stealth" not in sys.argv:
+        sys.exit(f"BLOCKED: stealth address is not fresh (nonce={stealth_nonce} "
+                 f"balance={stealth_balance} wei): it may be dust-marked / "
+                 "previously used and claiming to it links the claim. "
+                 f"Rename {stealth_path} aside (do not delete; it may hold "
+                 "funds) and re-run for a fresh stealth, or pass "
+                 "--allow-marked-stealth to accept the link")
     print(f"ephemeral={eph.address} stealth={stealth.address} proof_len={len(proof)}")
 
     # BUG-HUNT-10 (Critical): never blind-sign an RPC-supplied digest. A
     # hijacked/fake RPC can return claimDigest(epoch, attackerStealth) and
     # the ephemeral would sign a valid theft. Recompute locally and only
     # sign our own digest; RPC value is a cross-check, not the source.
-    inner = keccak(bytes(12) + bytes.fromhex(vault_addr[2:])
-                   + (97).to_bytes(32, "big") + epoch_id.to_bytes(32, "big")
-                   + bytes(12) + bytes.fromhex(stealth.address[2:]))
-    digest = keccak(b"\x19Ethereum Signed Message:\n32" + inner)
+    # BUG-HUNT-13C: EIP-712 typed-data digest (domain VeilVault/1).
+    # Wallet signers use eth_signTypedData_v4 over the same fields and
+    # see them rendered; this script holds the ephemeral key and signs
+    # the locally recomputed digest directly. Legacy personal_sign
+    # digests (v11 and earlier) do not verify against this version.
+    def word_addr(a):
+        return bytes(12) + bytes.fromhex(a[2:])
+    domain_separator = keccak(
+        keccak(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")
+        + keccak(b"VeilVault") + keccak(b"1")
+        + (97).to_bytes(32, "big") + word_addr(vault_addr))
+    struct_hash = keccak(
+        keccak(b"Claim(uint256 epochId,address stealthRecipient)")
+        + epoch_id.to_bytes(32, "big") + word_addr(stealth.address))
+    digest = keccak(b"\x19\x01" + domain_separator + struct_hash)
     rpc_digest = vault.functions.claimDigest(epoch_id, stealth.address).call()
     if bytes(rpc_digest) != digest:
         sys.exit("BLOCKED: RPC claimDigest != locally computed digest (fake/hijacked RPC?)")

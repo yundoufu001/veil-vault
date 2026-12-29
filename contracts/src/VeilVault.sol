@@ -410,9 +410,24 @@ contract VeilVault {
         emit EpochEmergencyClosed(epochId, returned);
     }
 
+    /// @notice EIP-712 domain separator, computed dynamically so a chain
+    ///         fork / different vault proxy can never reuse a signature
+    ///         (BUG-HUNT-13C: the legacy personal_sign digest showed the
+    ///         signer only opaque hex -- blind signing -- and carried no
+    ///         protocol name/version domain).
+    function domainSeparator() public view returns (bytes32) {
+        return keccak256(abi.encode(
+            keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+            keccak256(bytes("VeilVault")), keccak256(bytes("1")), block.chainid, address(this)));
+    }
+
+    /// @notice EIP-712 typed-data digest for Claim(epochId, stealthRecipient):
+    ///         wallets render the fields (eth_signTypedData_v4) instead of
+    ///         a bare hash. Legacy personal_sign signatures do not verify.
     function claimDigest(uint256 epochId, address stealthRecipient) public view returns (bytes32) {
-        bytes32 inner = keccak256(abi.encode(address(this), block.chainid, epochId, stealthRecipient));
-        return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", inner));
+        bytes32 structHash = keccak256(abi.encode(
+            keccak256("Claim(uint256 epochId,address stealthRecipient)"), epochId, stealthRecipient));
+        return keccak256(abi.encodePacked(bytes2(0x1901), domainSeparator(), structHash));
     }
 
     function nullifierOf(uint256 epochId, address ephemeral) public view returns (bytes32) {
@@ -463,12 +478,23 @@ contract VeilVault {
             stealthRecipient == ephemeral || stealthRecipient == operator || stealthRecipient == guardian
                 || _isActivePendingGuardian(stealthRecipient) || _isSeparatedParty(stealthRecipient)
                 || stealthRecipient < address(0x100) // precompiles/system: native call succeeds, funds vanish
+                // BUG-HUNT-13B: code-bearing stealth executes code on native
+                // payout (contract receive / EIP-7702 delegation designator,
+                // live on BSC since Pascal/BEP-441): a sweeper delegate
+                // forwards the denomination to an attacker in the claim tx
+                // itself. Fresh stealth is a plain EOA; undelegate first.
+                // Nobody else can put code at a generated EOA address
+                // (7702 needs its key), so this creates no griefing DoS --
+                // unlike a balance check, which 1-wei dust front-running
+                // would weaponise (see atk13 dust test).
+                || stealthRecipient.code.length != 0
         ) revert StealthNotFresh();
         // An ephemeral that IS a known role/token address names that party in
         // claim calldata with certainty (builder laziness or key recycling).
         if (
             ephemeral == operator || ephemeral == guardian || _isActivePendingGuardian(ephemeral)
                 || _isSeparatedParty(ephemeral)
+                || ephemeral.code.length != 0 // 13B: delegated/contract ephemeral is a known smart account, not a one-time key
         ) revert StealthNotFresh();
         if (_quoteBalance() < e.denomination) revert InsufficientUnallocated(e.denomination, _quoteBalance());
         nullifierUsed[nullifier] = true;
@@ -634,6 +660,28 @@ contract VeilVault {
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
 
+    /// @notice Storage-layout fingerprint (BUG-HUNT-13C): hash of the
+    ///         canonical slot assignment below. The beacon pins the
+    ///         fingerprint of its first implementation and refuses an
+    ///         upgrade whose fingerprint differs, so a same-kind
+    ///         implementation compiled with an inserted/reordered
+    ///         variable (every later slot shifted, roles/balances
+    ///         reinterpreted) cannot be pasted in by mistake. Appending
+    ///         into __gap keeps this prefix fingerprint unchanged.
+    ///         Forgeable by a malicious guardian like veilKind: this is
+    ///         mistake-proofing, not a security boundary.
+    function veilStorageLayout() external pure returns (bytes32) {
+        return keccak256("VeilVault.storage.v1:"
+            "0:address:taxToken;1:address:quoteToken;2:address:launcher;3:address:operator;"
+            "4:address:guardian;5:uint256:claimWindow;6:bool:_initialized;7:uint256:accounted;"
+            "8:uint256:unallocated;9:uint256:totalClaimed;10:uint256:reserveShortfall;"
+            "11:uint256:epochCount;12:uint256:windowStart;13:uint256:windowBase;14:uint256:windowSpent;"
+            "15:mapping:epochs;16:mapping:nullifierUsed;17:bool:_locked;18:mapping:ephemeralClaimed;"
+            "19:mapping:stealthClaimed;20:uint256:challengeUntil;21:address:pendingGuardian;"
+            "22:mapping:epochVetoed;23:mapping:epochWindowBase;24:uint256:pendingGuardianExpiry;"
+            "25:uint256[46]:__gap");
+    }
+
     function description() external view returns (string memory) {
         return string.concat(
             "VeilVault: 90% of tax revenue routes here (10% burned); all of it funds uniform-denomination ",
@@ -677,7 +725,7 @@ contract VeilVault {
         m.inputs[1] = FieldDescriptor("ephemeral", "address", "One-time eligibility key", 0);
         m.inputs[2] = FieldDescriptor("stealthRecipient", "address", "Fresh stealth recipient", 0);
         m.inputs[3] = FieldDescriptor("proof", "bytes32[]", "Merkle proof", 0);
-        m.inputs[4] = FieldDescriptor("signature", "bytes", "Ephemeral signature over claimDigest", 0);
+        m.inputs[4] = FieldDescriptor("signature", "bytes", "Ephemeral EIP-712 signature over Claim(epochId, stealthRecipient), domain VeilVault/1", 0);
         // claim pays out of the vault; it pulls nothing from the caller, so
         // approvals is truthfully empty (likewise every method below: none
         // of the 13 performs a transferFrom). Void methods keep empty
@@ -702,7 +750,7 @@ contract VeilVault {
         m.outputs = new FieldDescriptor[](1);
         m.outputs[0] = FieldDescriptor("delta", "uint256", "Newly recognised revenue in quote units", quoteDecimals);
         schema.methods[4] = m;
-        m = _simple("claimDigest", "Digest an ephemeral key signs.", false, 2);
+        m = _simple("claimDigest", "EIP-712 digest an ephemeral key signs (typed data, domain VeilVault/1).", false, 2);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("stealthRecipient", "address", "Stealth recipient", 0);
         m.outputs = new FieldDescriptor[](1);

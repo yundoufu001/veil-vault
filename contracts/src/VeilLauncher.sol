@@ -445,6 +445,19 @@ contract VeilLauncher {
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilLauncher"); }
 
+    /// @notice Storage-layout fingerprint; see VeilVault.veilStorageLayout.
+    function veilStorageLayout() external pure returns (bytes32) {
+        return keccak256("VeilLauncher.storage.v1:"
+            "0:address:hub;1:address:creator;2:address:guardian;3:address:vaultFactory;"
+            "4:address:quoteToken;5:address:operator;6:bytes32:launchSalt;7:uint256:targetRaise;"
+            "8:uint256:saleDeadline;9:uint256:claimWindow;10:bool:_initialized;11:string:name;"
+            "12:string:symbol;13:string:meta;14:uint256:raised;15:mapping:contributions;"
+            "16:mapping:contributorClaimed;17:uint256:boughtTokens;18:bool:launched;"
+            "18.1:bool:launching;18.2:bool:cancelled;18.3:address:token;19:address:pool;"
+            "20:uint256:_reentrancyStatus;21:address:pendingGuardian;22:uint256:pendingGuardianExpiry;"
+            "23:uint256[47]:__gap");
+    }
+
     function description() external view returns (string memory) {
         return string.concat(
             '{"v":1,"name":"', Str.escapeJson(name),
