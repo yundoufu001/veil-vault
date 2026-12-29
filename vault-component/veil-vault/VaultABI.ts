@@ -29,4 +29,9 @@ export const vaultAbi = parseAbi([
   "function domainSeparator() view returns (bytes32)",
   "function veilStorageLayout() view returns (bytes32)",
   "function chainNow() view returns (uint256)",
+  "event VaultInitialized(address indexed taxToken, address quoteToken, address indexed launcher, address indexed operator, address guardian, uint256 claimWindow)",
+  "event RevenueShortfall(uint256 shortfall, uint256 unallocated, uint256 reserveShortfall)",
+  "event RevenueSynced(uint256 delta, uint256 unallocated)",
+  "event EpochOpened(uint256 indexed epochId, bytes32 root, bytes32 dataHash, uint256 denomination, uint256 leafCount, uint256 claimStart, uint256 deadline)",
+  "event Claimed(uint256 indexed epochId, address stealthRecipient, uint256 denomination)",
 ]);

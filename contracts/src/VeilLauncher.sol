@@ -90,6 +90,10 @@ contract VeilLauncher {
     event GuardianRotationProposed(address indexed currentGuardian, address indexed pendingGuardian);
     event GuardianRotated(address indexed oldGuardian, address indexed newGuardian);
     event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
+    // BUG-HUNT-16A: see VeilVault.VaultInitialized -- initial config must
+    // be reconstructable from logs alone. meta is hashed (unbounded
+    // string); name/symbol are the display identity indexers need.
+    event LauncherInitialized(address hub, address indexed creator, address guardian, address vaultFactory, address quoteToken, address indexed operator, uint256 targetRaise, uint256 saleDeadline, uint256 claimWindow, bytes32 launchSalt, string name, string symbol, bytes32 metaHash);
 
     error InvalidConfig();
     error SaleClosed();
@@ -161,6 +165,8 @@ contract VeilLauncher {
         uint256 fee = IPortal(hub_).SALT_LOCK_FEE();
         if (msg.value != fee) revert InvalidConfig();
         IPortal(hub_).lockSalt{value: fee}(salt, 0);
+        emit LauncherInitialized(hub_, creator_, guardian_, vaultFactory_, c.quoteToken, c.operator,
+            c.targetRaise, saleDeadline, claimWindow, salt, c.name, c.symbol, keccak256(bytes(c.meta)));
     }
 
     function _parseSalt(string memory s) internal pure returns (bytes32) {

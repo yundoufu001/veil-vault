@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0x407e0b76c8fe5B0a55c48e810245E1468Eb8874F";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0xbC882Ec3F6F554fA0f273E48576d18ee6E8f7777"];
+const EXPECTED_FACTORY_ADDRESS = "0xc50bFB7051e604c14D0de6C6a2961486D84252e2";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x51aD934ED0472dC2bf0e33B40DCEdbB330867777"];
 // manifest.json carries no vault address, so vault-vs-manifest cannot be
 // asserted from props; it is reported as unverified, never as verified.
 
@@ -53,6 +53,28 @@ function isActionAvailableForPhase(action: ActionKey, phase: EpochPhase): boolea
   if (action === "claim") return phase === "open";
   // sync() is permissionless revenue accounting, independent of epoch phase.
   return true;
+}
+
+// BUG-HUNT-16C: token symbols are attacker-chosen strings (creator-chosen
+// quote / clone vault) rendered next to amounts. Bidi controls
+// (U+202A-202E overrides, U+2066-2069 isolates -- Trojan Source class),
+// zero-width/format chars, C0/C1 controls and Unicode tag chars can
+// visually reorder or spoof the amount line; unbounded length breaks
+// layout. Strip them by code point and cap at 16 chars.
+function sanitizeDisplaySymbol(raw: string | null | undefined): string {
+  const cleaned = [...(raw ?? "")]
+    .filter((ch) => {
+      const cp = ch.codePointAt(0) ?? 0;
+      return !(
+        cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp === 0x61c ||
+        (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) ||
+        (cp >= 0x2060 && cp <= 0x2064) || (cp >= 0x2066 && cp <= 0x2069) ||
+        cp === 0xfeff || (cp >= 0xe0000 && cp <= 0xe007f)
+      );
+    })
+    .join("")
+    .trim();
+  return cleaned ? cleaned.slice(0, 16) : "quote";
 }
 
 function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -518,7 +540,7 @@ export default function VeilVault(_props: VaultComponentProps) {
     }
   }
 
-  const quoteSymbol = snapshot?.quoteSymbol ?? "quote";
+  const quoteSymbol = sanitizeDisplaySymbol(snapshot?.quoteSymbol);
   const quoteDecimals = snapshot?.quoteDecimals ?? 18;
 
   return (
@@ -629,7 +651,7 @@ export default function VeilVault(_props: VaultComponentProps) {
             <div className="min-w-0 border-l border-white/10 bg-[#0e141d] p-3 lg:border-r">
               <div className="truncate text-xs font-medium text-[#7c8899]">{t("labels.token")}</div>
               <div className="mt-2 min-w-0 text-sm font-semibold leading-tight text-[#eaf1f8]">
-                <AddressLink address={context.tokenAddress} explorerBaseUrl={context.explorerBaseUrl} label={context.tokenSymbol} />
+                <AddressLink address={context.tokenAddress} explorerBaseUrl={context.explorerBaseUrl} label={context.tokenSymbol ? sanitizeDisplaySymbol(context.tokenSymbol) : context.tokenSymbol} />
               </div>
             </div>
             <div className="min-w-0 border-t border-white/10 bg-[#0e141d] p-3 sm:border-l lg:border-l-0 lg:border-t-0 lg:border-r">

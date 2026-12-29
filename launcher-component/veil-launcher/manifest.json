@@ -4,7 +4,7 @@
   "artifactId": "veil-launcher",
   "name": "VeilVault Launcher",
   "chainId": 97,
-  "factoryAddress": "0x3521852Ba2b6537888D5491e0A7abFf29592b6D9",
+  "factoryAddress": "0x0C2c932FA5f7D3f9419417bCa2b6427204283F17",
   "configContract": "launcher-detail/v1",
   "surfaces": [
     "launcher-ui"

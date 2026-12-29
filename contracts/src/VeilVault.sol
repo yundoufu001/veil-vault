@@ -99,6 +99,13 @@ contract VeilVault {
     event GuardianRotationCancelled(address indexed currentGuardian, address indexed pendingGuardian);
     event EpochEmergencyClosed(uint256 indexed epochId, uint256 returnedToUnallocated);
     event SyncSkipped(); // BUG-HUNT-10: quote balanceOf unavailable on brake paths
+    // BUG-HUNT-16A: log-only indexers (subgraph model) must be able to
+    // reconstruct initial roles/config and shortfall accounting.
+    // initialize() previously emitted nothing, and a balance shortfall
+    // emitted RevenueSynced(0, unallocated), losing the shortfall amount
+    // and reserveShortfall. RevenueSynced now means delta > 0 only.
+    event VaultInitialized(address indexed taxToken, address quoteToken, address indexed launcher, address indexed operator, address guardian, uint256 claimWindow);
+    event RevenueShortfall(uint256 shortfall, uint256 unallocated, uint256 reserveShortfall);
 
     error NotOperator();
     error NotGuardian();
@@ -175,6 +182,7 @@ contract VeilVault {
         // cancel+veto+rotateOperator into the creator). Reverting here
         // rolls back the whole launch; contributions stay refundable.
         if (_isSeparatedParty(operator_) || _isSeparatedParty(guardian_)) revert InvalidEpochParams();
+        emit VaultInitialized(taxToken_, quoteToken_, launcher_, operator_, guardian_, claimWindow_);
     }
 
     receive() external payable {}
@@ -247,7 +255,7 @@ contract VeilVault {
             } else {
                 unallocated -= shortfall;
             }
-            emit RevenueSynced(0, unallocated);
+            emit RevenueShortfall(shortfall, unallocated, reserveShortfall);
         }
     }
 

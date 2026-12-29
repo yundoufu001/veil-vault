@@ -26,7 +26,10 @@ interface AtkVm {
     function etch(address, bytes calldata) external;
     function store(address, bytes32, bytes32) external;
     function chainId(uint256) external;
+    function recordLogs() external;
+    function getRecordedLogs() external returns (AtkLog[] memory);
 }
+struct AtkLog { bytes32[] topics; bytes data; address emitter; }
 AtkVm constant avm = AtkVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
 contract AtkERC20 {
@@ -2321,6 +2324,50 @@ contract VeilAttackTest {
         avm.expectRevert();
         launcherFactory.rotateGuardian(address(0x71));
         require(vault.operator() == operator && vault.guardian() == guardian, "roles unchanged");
+    }
+
+    // ---- BUG-HUNT-16A: event-log completeness / indexer reconstruction ----
+    // An indexer that only consumes logs (the standard subgraph model)
+    // could not reconstruct initial roles/config: neither initialize()
+    // emitted anything (OpenZeppelin Initializable emits Initialized),
+    // and a balance shortfall emitted RevenueSynced(0, unallocated) --
+    // the shortfall amount and reserveShortfall were unrecoverable from
+    // logs, so accounted/unallocated/reserve diverged silently.
+    function _hasTopic(AtkLog[] memory logs, bytes32 topic, address emitter) internal pure returns (bool) {
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (logs[i].emitter == emitter && logs[i].topics.length > 0 && logs[i].topics[0] == topic) return true;
+        }
+        return false;
+    }
+    function test_atk16_initializeEventsForIndexer() public {
+        avm.recordLogs();
+        (VeilLauncher launcher, VeilVault vault) = _launch(keccak256("atk16init"), 3 ether);
+        AtkLog[] memory logs = avm.getRecordedLogs();
+        require(_hasTopic(logs,
+            keccak256("LauncherInitialized(address,address,address,address,address,address,uint256,uint256,uint256,bytes32,string,string,bytes32)"),
+            address(launcher)), "LauncherInitialized log missing");
+        require(_hasTopic(logs,
+            keccak256("VaultInitialized(address,address,address,address,address,uint256)"),
+            address(vault)), "VaultInitialized log missing");
+    }
+    function test_atk16_revenueShortfallEventCarriesAmount() public {
+        AtkERC20 q = new AtkERC20();
+        VeilVault vault = _directVault(address(q));
+        q.mint(address(vault), 100 ether);
+        vault.sync();
+        // Issuer clawback / rebase down: balance drops below accounted.
+        avm.prank(address(vault));
+        q.transfer(address(0xBEEF), 30 ether);
+        avm.recordLogs();
+        vault.sync();
+        AtkLog[] memory logs = avm.getRecordedLogs();
+        require(vault.unallocated() == 70 ether, "shortfall absorbed by unallocated");
+        require(_hasTopic(logs,
+            keccak256("RevenueShortfall(uint256,uint256,uint256)"),
+            address(vault)), "RevenueShortfall log missing");
+        // The ambiguous RevenueSynced(0, ...) must not be the shortfall signal.
+        require(!_hasTopic(logs, keccak256("RevenueSynced(uint256,uint256)"), address(vault)),
+            "shortfall must not emit RevenueSynced(0)");
     }
 
 }

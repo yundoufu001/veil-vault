@@ -68,6 +68,35 @@ def freshness_reasons(code_len, nonce, native_balance, token_balances):
     return reasons
 
 
+def rpc_freshness_reasons(block_timestamp, wall_now, max_age=120, max_future=60):
+    """BUG-HUNT-16B: head-lag check. A lagging/eclipsed RPC answers
+    quickly with stale state (epoch still open, stealth still fresh,
+    deadline not passed) and every downstream gate then validates a
+    chain that no longer exists. BSC blocks land sub-second, so a head
+    older than max_age (or implausibly in the future, i.e. a lying
+    endpoint or a badly skewed local clock) is refused fail-closed;
+    --allow-stale-rpc is the explicit operator override."""
+    age = wall_now - block_timestamp
+    if age > max_age:
+        return [f"rpc head is {age}s old (max {max_age}s)"]
+    if age < -max_future:
+        return [f"rpc head is {-age}s in the future (max {max_future}s)"]
+    return []
+
+
+def rpc_disagreement_reasons(height_a, height_b, root_a, root_b, max_gap=32):
+    """BUG-HUNT-16B: optional second-endpoint cross-check (VEIL_RPC2).
+    Two independent endpoints disagreeing on height (beyond normal
+    propagation) or on the epoch root means at least one is lagging,
+    eclipsed or lying; signing against either is refused."""
+    reasons = []
+    if abs(height_a - height_b) > max_gap:
+        reasons.append(f"rpc heights disagree: {height_a} vs {height_b} (max gap {max_gap})")
+    if str(root_a).lower() != str(root_b).lower():
+        reasons.append(f"rpc epoch roots disagree: {root_a} vs {root_b}")
+    return reasons
+
+
 def norm_addr(a, what):
     if not isinstance(a, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", a.strip()):
         sys.exit(f"BLOCKED: {what} is not a 0x address: {a!r}")
@@ -109,6 +138,18 @@ def main():
         w3.middleware_onion.inject(geth_poa_middleware, layer=0)
     if w3.eth.chain_id != 97:  # BUG-HUNT-10: assert is stripped by python -O
         sys.exit('BLOCKED: RPC chain_id != 97')
+
+    def check_rpc_fresh(when):
+        # BUG-HUNT-16B: refuse to sign/broadcast against a lagging head.
+        head = w3.eth.get_block("latest")
+        reasons = rpc_freshness_reasons(head["timestamp"], int(time.time()))
+        if reasons and "--allow-stale-rpc" not in sys.argv:
+            sys.exit(f"BLOCKED: {when}: {'; '.join(reasons)}; the endpoint is "
+                     "lagging/eclipsed or the local clock is skewed. Fix the "
+                     "RPC/clock, or pass --allow-stale-rpc to accept stale state")
+        return head
+
+    check_rpc_fresh("before reading epoch state")
     art = json.load(open(os.path.join(BASE, "out", "VeilVault.sol", "VeilVault.json")))
     vault = w3.eth.contract(address=vault_addr, abi=art["abi"])
     challenge_until = vault.functions.challengeUntil().call()
@@ -119,6 +160,24 @@ def main():
           f"claim_start={claim_start} deadline={deadline} now={now} closed={closed}")
     if "0x" + root_onchain.hex().removeprefix("0x").lower() != epoch_root_file:
         sys.exit("BLOCKED: deploy-output epoch_root does not match on-chain root (wrong vault/file?)")
+    rpc2 = os.environ.get("VEIL_RPC2", "")
+    if rpc2:
+        # BUG-HUNT-16B: second independent endpoint must agree on height
+        # and epoch root before any signature is produced.
+        w3b = Web3(Web3.HTTPProvider(rpc2, request_kwargs={"timeout": 30}))
+        try:
+            if w3b.eth.chain_id != 97:
+                sys.exit("BLOCKED: VEIL_RPC2 chain_id != 97")
+            vault_b = w3b.eth.contract(address=vault_addr, abi=art["abi"])
+            root_b = "0x" + vault_b.functions.epochs(epoch_id).call()[0].hex().removeprefix("0x").lower()
+            reasons = rpc_disagreement_reasons(
+                w3.eth.block_number, w3b.eth.block_number, epoch_root_file, root_b)
+        except SystemExit:
+            raise
+        except Exception as exc:
+            sys.exit(f"BLOCKED: VEIL_RPC2 cross-check failed: {exc}")
+        if reasons:
+            sys.exit(f"BLOCKED: RPC disagreement: {'; '.join(reasons)}")
     if closed:
         sys.exit("BLOCKED: epoch already closed")
     if not dry and now < claim_start:
@@ -307,6 +366,7 @@ def main():
         if not m:
             sys.exit("BLOCKED: relay key not found in secrets/testnet-wallet.txt")
         relay = Account.from_key(m.group(1))
+        check_rpc_fresh("before broadcast")  # BUG-HUNT-16B recheck
         # BUG-HUNT-11B: estimate instead of a fixed 500k (proof depth / quote
         # token cost vary); cap the estimate so a lying RPC cannot inflate it.
         try:
