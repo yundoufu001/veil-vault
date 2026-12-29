@@ -75,7 +75,7 @@ claim does not have to land in the wallet that earned it.
 
 - Contributor allocation is not vesting-locked. Half the raise buys in the
   launch transaction at the opening price (449,436.796 VEIL, about 44.9% of
-  supply, in the v12 demo) and contributors claim pro-rata immediately;
+  supply, in the v13 demo) and contributors claim pro-rata immediately;
   nothing stops an immediate dump into the pool, and the creator may also
   contribute (there is no per-contributor cap), so a "raise" can be mostly
   the creator's own money signalling demand. Contributors cannot withdraw
@@ -107,33 +107,33 @@ claim does not have to land in the wallet that earned it.
   the reserve, but a material epoch's reserve still locks until its
   deadline unless the guardian emergency-closes it.
 
-## Live testnet deployment v12 (chain 97, 2026-12-29)
+## Live testnet deployment v13 (chain 97, 2026-12-29)
 
 | Item | Address / tx |
 |---|---|
-| VeilVaultFactory | `0x2190C8543De036DF5401C14B64a922244e305044` |
-| VeilLauncherFactory | `0x4428b2525411B0C328edCb921e2a995381bF7088` |
-| Launcher | `0x7D1ca875dAb2e1ADfbc02E747118F13553806797` |
-| Tax token (VEIL) | `0x2019bfceB0bC3B95A762Ed6d2B9f6A7Abee27777` |
-| Pool | `0x8dC274addD8991231269312041a41c054bb22C3a` |
-| VeilVault | `0x5EAEB8E8ce82F25117306b540CD9C8674B84bD7C` |
-| Launch tx | `0x5715f96b1f79d521fea5ec0cda373e0038254fe5205dfd312831a8857a14b234` |
-| Tax dispatch tx | `0x957ad060aecce985733237df7391e36331d41421769adcf3456190c0251e997e` (175.575 MockUSD into the vault) |
-| Contributor claim tx | `0xd936f7511782d1c85ae2e25697fe7577beb32bf2b28e0b90a557312b2e25c3eb` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
-| Epoch 1 open tx | `0xc3484dc2aea83a329a6fa6e14c1aafc1ccd6972a80609eb6ffbc9aaa469f6362` |
-| Epoch 1 | 16 leaves, 2.0 MockUSD denomination (revenue 175.575 MockUSD does not support 5.0 under the 25% epoch cap: 16 x 5.0 = 80 > 43.894), 1-day challenge period until 2026-12-30 08:32:29 CST (on-chain claimStart 1798590749); as of 2026-12-29, 0/16 claimed, totalClaimed 0 MockUSD, unallocated 143.575 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
-| Stealth claim | not yet: epoch 1 is in its 1-day challenge period until 2026-12-30 08:32:29 CST; a claim dry-run (EIP-712 digest locally recomputed and cross-checked against the vault) during the challenge period reverts `EpochInChallenge` as expected, and no claim is claimed before claimStart |
-| Epoch 1 root / dataHash | root `0xb255d273f46934960c1e5dad4cd53276b18420ae720bacd30b0669eafe12ba5f`, dataHash `0x012c8fcac06e6c5d03fb568d6f3f2013ac9f0c4483948f0097746f9c32e53431`; full published leaf file `docs/epoch-1-leaves-v12.json` (published to this repo on 2026-12-29 after `openEpoch`, during the challenge period — not before it; recompute with `python3 tools/verify_datahash.py docs/epoch-1-leaves-v12.json --expect-root 0xb255d273f46934960c1e5dad4cd53276b18420ae720bacd30b0669eafe12ba5f --expect-vault 0x5EAEB8E8ce82F25117306b540CD9C8674B84bD7C --expect-chain 97`) |
+| VeilVaultFactory | `0x3cc440Db7cA657910312463a10536Cab17707D25` |
+| VeilLauncherFactory | `0xbff704dd027eA033FD6642BAb181974646Eb2d19` |
+| Launcher | `0x585c4bCA913378D61Dc22F8A0329e758894413Da` |
+| Tax token (VEIL) | `0x735F836AFde1419183Dc5E6650403dBfedF57777` |
+| Pool | `0x41ffB3468e0F652990C57321ECbF22519b2153D0` |
+| VeilVault | `0x416058cc59ef6e534c8e27AF3064d6F52DB55B2E` |
+| Launch tx | `0x9a20cf7a27f5fc7fc894ce739d2f9c64ebd4c8eb9c34f91f4819244de8dd0997` |
+| Tax dispatch tx | `0x7e7ca5fa6ccb3e83b29803cd46060b9c821a50849f394d8b64f82039f67a51f4` (311.740 MockUSD into the vault) |
+| Contributor claim tx | `0x51d577f43c826858654abb2790db9091b4e7eff3f23642fd513883245d14e274` (449,436.796 VEIL bought in launch tx, claimed pro-rata) |
+| Epoch 1 open tx | `0x86d8c1103df1018414479fa8dd7d55894427f07fcc91b2521509aaffd17ac7fd` |
+| Epoch 1 | 16 leaves, 2.0 MockUSD denomination (revenue 311.740 MockUSD does not support 5.0 under the 25% epoch cap: 16 x 5.0 = 80 > 77.935), 1-day challenge period until 2026-12-30 10:02:08 CST (on-chain claimStart 1798596128); as of 2026-12-29, 0/16 claimed, totalClaimed 0 MockUSD, unallocated 279.740 MockUSD (epoch budget reserved at openEpoch; claiming does not change unallocated) |
+| Stealth claim | not yet: epoch 1 is in its 1-day challenge period until 2026-12-30 10:02:08 CST; a claim dry-run (EIP-712 digest locally recomputed and cross-checked against the vault) during the challenge period reverts `EpochInChallenge` as expected, and no claim is claimed before claimStart |
+| Epoch 1 root / dataHash | root `0x990be2a6cc8d14a580f0da471753cc5142b46e18178a4500da586adf39608064`, dataHash `0x67a038c8e88e2c2ad93e70d04cacc441f5530d0b865ad6fe5d709f10ee9049a0`; full published leaf file `docs/epoch-1-leaves-v13.json` (published to this repo on 2026-12-29 after `openEpoch`, during the challenge period — not before it; recompute with `python3 tools/verify_datahash.py docs/epoch-1-leaves-v13.json --expect-root 0x990be2a6cc8d14a580f0da471753cc5142b46e18178a4500da586adf39608064 --expect-vault 0x416058cc59ef6e534c8e27AF3064d6F52DB55B2E --expect-chain 97`) |
 | Metadata CID | `bafkreif2frph4nrz3qedihep7q57fzqutwogivp5jigy2jo7b7ietl6hlq` (uploaded via Flap upload API) |
 | Operator | `0x635ecFD441Fd12c28280934A03d79a901088cAB2` (epoch operator; knows the leaf-to-holder mapping, see Honest privacy limits) |
 
-Historical note: v12 supersedes the earlier testnet deployments (v3/v4/v5/v6/v7/v8/v9/v10/v11; v9/v10/v11 epoch 1 leaf files were published during their challenge periods, docs/epoch-1-leaves-v9.json, docs/epoch-1-leaves-v10.json and docs/epoch-1-leaves-v11.json); v10 epoch 1 completed its first stealth claim 1/16 on 2026-12-29 after its challenge period, and v7 epoch 1 completed its first stealth claim 1/16 on 2026-12-27, tx `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2`,
+Historical note: v13 supersedes the earlier testnet deployments (v3/v4/v5/v6/v7/v8/v9/v10/v11/v12; v9/v10/v11/v12 epoch 1 leaf files were published during their challenge periods, docs/epoch-1-leaves-v9.json, docs/epoch-1-leaves-v10.json, docs/epoch-1-leaves-v11.json and docs/epoch-1-leaves-v12.json); v10 epoch 1 completed its first stealth claim 1/16 on 2026-12-29 after its challenge period, and v7 epoch 1 completed its first stealth claim 1/16 on 2026-12-27, tx `0xeeb9e6a35d580bbd35e043e86b5dd140188c46c143013a74001894c948f48eb2`,
 after bug-hunt rounds fixed accounting-phantom quota on balance recovery,
 one-time ephemeral/stealth enforcement, serialised challenge periods,
 guardian operator/guardian rotation, two-step guardian rotation, cross-kind
 beacon upgrade rejection, contract-wallet refund/claim redirection, and
 role-collision checks, factory/launcher guardian two-step rotation with expiry, exact rolling-window cap, proof-depth binding to leafCount, guardian emergency epoch close, and upgrade/proxy-initialisation hardening (BUG-HUNT-9). Earlier addresses are historical only, not the
-current deployment. v12 additionally fixes the BUG-HUNT-13 round (code-bearing stealth/ephemeral claim addresses rejected, beacon storage-layout fingerprint pinned on upgrade, claim signatures moved to EIP-712 typed data domain VeilVault/1 with legacy personal_sign no longer verifying; plus .gitignore privacy-file coverage and README drift/version pins). v11 fixed the BUG-HUNT-12 round (creator-buy slippage floor MIN_CREATOR_BUY 400,000 VEIL written into minOutputAmount and checked against boughtTokens after launch, vault guardian==creator separation re-checked at initialize, operator==beacon rejected, minDenomination overflow clamp for huge decimals; plus off-chain tool/UI hardening: build_epoch address normalisation, verify_datahash expectation binding, package drift comparison, claim vault pinning/locking, deploy assert removal). v10 fixed the BUG-HUNT-11 round (dust denomination floor 0.001, dust epochs do not pin the rolling-window base, MAX_LEAVES 65,536, emergencyClose gated to after the challenge period, launch saleDeadline gate, role rotation rejects used stealth/ephemeral addresses, expired pending guardian leaves the separation set). v9 fixed the BUG-HUNT-10 round
+current deployment. v13 additionally fixes the BUG-HUNT-14 round (gas-capped external reads with a returndatasize check so a gas-burning or return-bomb quote/launcher cannot brick the veto/emergency-close brakes, openEpoch or claim; deploy-script broadcast checkpoint/archive so an interrupted deployment cannot silently double-deploy or clobber the previous record; chain-time anchors — deploy swap deadline, App phase from the pinned block timestamp, and a `chainNow()` view the component gates claim phase on instead of the viewer clock). v12 fixed the BUG-HUNT-13 round (code-bearing stealth/ephemeral claim addresses rejected, beacon storage-layout fingerprint pinned on upgrade, claim signatures moved to EIP-712 typed data domain VeilVault/1 with legacy personal_sign no longer verifying; plus .gitignore privacy-file coverage and README drift/version pins). v11 fixed the BUG-HUNT-12 round (creator-buy slippage floor MIN_CREATOR_BUY 400,000 VEIL written into minOutputAmount and checked against boughtTokens after launch, vault guardian==creator separation re-checked at initialize, operator==beacon rejected, minDenomination overflow clamp for huge decimals; plus off-chain tool/UI hardening: build_epoch address normalisation, verify_datahash expectation binding, package drift comparison, claim vault pinning/locking, deploy assert removal). v10 fixed the BUG-HUNT-11 round (dust denomination floor 0.001, dust epochs do not pin the rolling-window base, MAX_LEAVES 65,536, emergencyClose gated to after the challenge period, launch saleDeadline gate, role rotation rejects used stealth/ephemeral addresses, expired pending guardian leaves the separation set). v9 fixed the BUG-HUNT-10 round
 (weird-ERC20 balance-delta payout verification, best-effort sync on
 brake paths, hub-allowance cleanup retry, recipient blacklist
 completion), the official-interface round (official
@@ -175,10 +175,10 @@ price $1). Native BNB quotes are also supported by the contracts.
   this verifier agree, and that pre-v1 demo files do not recompute
   under the unified definition
 - `ui/index.html` — zero-dependency preview UI reading live chain-97 state
-- `ui/veil-vault.zip` — Flap vault-component package for v12
-  (sha256 `5806f80b4602b1ad210ecc618ba40b897dfc928039a27084b84d44c5817b4539`,
-  24,974 bytes, artifactId `vaultui_veil-vault_01MAZKG7D81H10WMKMG71PVVQS`;
-  its manifest lists the v12 VaultFactory and token as proof/example
+- `ui/veil-vault.zip` — Flap vault-component package for v13
+  (sha256 `36f0b6fd66495b13f1c8ce06226d747b35504c03d7400b87fae1e0f00738a7cf`,
+  25,242 bytes, artifactId `vaultui_veil-vault_01MAZRN9EEDWBSHKXWCKXZF5QK`;
+  its manifest lists the v13 VaultFactory and token as proof/example
   input — see the manifest note below, that listing is not a production
   binding). The component wires real
   vault reads (epoch, denomination, claimed count, unallocated revenue,
@@ -187,7 +187,7 @@ price $1). Native BNB quotes are also supported by the contracts.
   (`sdk.readContract` / `simulateContract` / `writeContract`), with a
   filled `VaultABI.ts` and en/zh i18n. `vault:e2e` (blocking 0) and `vault:package` passed on this exact file,
   and check/verify were re-run for real via `tools/verify_vault_package.mjs`
-  with nonexistent-folder/zip negative controls and a source-vs-zip drift comparison (2026-12-29, re-run for v12);
+  with nonexistent-folder/zip negative controls and a source-vs-zip drift comparison (2026-12-29, re-run for v13);
   preview link pending Flap team Workbench.
   The self-written `ui/index.html` / `docs/` App is the public read-only
   preview, not the claim surface.
@@ -195,13 +195,13 @@ price $1). Native BNB quotes are also supported by the contracts.
   (Component.tsx / VaultABI.ts / i18n.json / manifest.json, same files
   as inside `ui/veil-vault.zip`). Manifest note, stated plainly:
   `factoryAddress` lists the VeilVaultFactory
-  `0x2190C8543De036DF5401C14B64a922244e305044` (the factory that created
+  `0x3cc440Db7cA657910312463a10536Cab17707D25` (the factory that created
   this Vault; per the template manifest docs the Vault address is
   runtime-derived by Flap in factory mode), and `tokenAddresses` lists
   the 7777-suffix VEIL token as a proof/example token. Per the Flap
   manifest docs, `tokenAddresses` is proof input for matching/preview,
   not a production binding: it does not by itself guarantee the
-  component is talking to the genuine vault/token. The v12 component
+  component is talking to the genuine vault/token. The v13 component
   therefore asserts the host-provided context against pinned
   `EXPECTED_CHAIN_ID` / `EXPECTED_FACTORY_ADDRESS` /
   `EXPECTED_PROOF_TOKEN_ADDRESSES` constants, shows a
@@ -213,14 +213,14 @@ price $1). Native BNB quotes are also supported by the contracts.
   lists the VeilLauncherFactory address and its component asserts
   chainId/factory the same way; the same manifest caveat applies.
 - `launcher-component/veil-launcher/` — Launcher detail component source
-  (`launcher-detail/v1`, three files, manifest lists the v12
+  (`launcher-detail/v1`, three files, manifest lists the v13
   LauncherFactory address as above)
 - `ui/veil-launcher.zip` — packaged Launcher component
-  (sha256 `814512c0d1d2da5c273a0a573edd41395e4f45b0a597a1ea193cb4a9debefe7f`, 4,593 bytes)
-- `docs/epoch-1-leaves-v12.json` — published v12 epoch-1 leaf file (16 leaf
+  (sha256 `25e0b869708d1c6b123fe08eb2cbf41ef75e2a7a3a4e61e191700f1d1eb19280`, 4,593 bytes)
+- `docs/epoch-1-leaves-v13.json` — published v13 epoch-1 leaf file (16 leaf
   hashes, root, dataHash; demo-labelled, see Epoch publication procedure);
-  `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
-  historical v11/v10/v9 files, kept for their challenge-period records
+  `docs/epoch-1-leaves-v12.json`, `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
+  historical v12/v11/v10/v9 files, kept for their challenge-period records
 - `docs/GUARDIAN-ROTATION.md` — guardian rotation runbook (four
   independent guardian registries; rotate factories, then existing
   launchers, then existing vaults, reading back `guardian()` on each)
@@ -236,10 +236,10 @@ Standalone zip/source drift check (no template checkout needed; the
 node tools/verify_vault_package.mjs --drift-only --zip ui/veil-vault.zip \
   --compare-source vault-component/veil-vault \
   --zip-prefix src/vaults/veil-vault/ \
-  --expect-sha256 5806f80b4602b1ad210ecc618ba40b897dfc928039a27084b84d44c5817b4539
+  --expect-sha256 36f0b6fd66495b13f1c8ce06226d747b35504c03d7400b87fae1e0f00738a7cf
 node tools/verify_vault_package.mjs --drift-only --zip ui/veil-launcher.zip \
   --compare-source launcher-component/veil-launcher \
-  --expect-sha256 814512c0d1d2da5c273a0a573edd41395e4f45b0a597a1ea193cb4a9debefe7f
+  --expect-sha256 25e0b869708d1c6b123fe08eb2cbf41ef75e2a7a3a4e61e191700f1d1eb19280
 ```
 
 Component template provenance: official
@@ -268,7 +268,7 @@ trust assumption, disclosed, not hidden. See
 
 ## Tests
 
-Foundry 1.5.1-stable (the version used for the v12 runs; other forge
+Foundry 1.5.1-stable (the version used for the v13 runs; other forge
 versions may differ in gas/fuzz behaviour), solc 0.8.26 pinned in
 `contracts/foundry.toml` together with evm_version cancun, optimizer
 200 runs, via_ir and a pinned fuzz seed:
@@ -277,15 +277,15 @@ versions may differ in gas/fuzz behaviour), solc 0.8.26 pinned in
 cd contracts
 forge test
 # Without the two env vars below the live fork test SKIPS (it does not
-# pass): a plain run is 93 PASS + 1 SKIP, not 94/0. For the live fork
+# pass): a plain run is 99 PASS + 1 SKIP, not 100/0. For the live fork
 # test against the real chain-97 Portal, mine a fresh single-use salt
 # first (python script/mine_salt.py; needs eth-hash, see Reproduce) and
 # pass BOTH variables (salt hex with or without 0x):
 BSC_TESTNET_RPC_URL=<your testnet RPC> VEIL_FORK_SALT_HEX=<freshly mined salt> forge test --match-contract VeilFork
 ```
 
-94 tests PASS, 0 failed, 0 skipped at v12 deployment time (2026-12-29):
-15 unit/fuzz tests in `Veil.t.sol`, 78 attacker-perspective tests in
+100 tests PASS, 0 failed, 0 skipped at v13 deployment time (2026-12-29):
+15 unit/fuzz tests in `Veil.t.sol`, 84 attacker-perspective tests in
 `VeilAttack.t.sol`, and 1 live Portal fork test in `VeilFork.t.sol`
 (fork run with a freshly mined salt via `VEIL_FORK_SALT_HEX`).
 Coverage includes double-claim, forged-proof and stranger-key reverts,
@@ -324,7 +324,7 @@ python script/mine_salt.py        # prints salt=0x...; strip the 0x below
 export VEIL_SALT=<mined salt hex without 0x>   # committed default salt is consumed; script refuses to run without VEIL_SALT
 export VEIL_META_CID=<real uploaded metadata CID>  # required, no default;
 # obtaining one needs Flap's metadata upload (not in this repo) — do not
-# reuse the v12 demo CID above for your own token's metadata
+# reuse the v13 demo CID above for your own token's metadata
 # Optional: VEIL_RPC=<chain-97 RPC> overrides the default public RPC.
 # Note the script strips http_proxy/https_proxy env vars (direct
 # connection only), so it will not work through a proxy-only network.
@@ -338,14 +338,14 @@ Portal, mints MockUSD, launches, trades to generate tax, dispatches it into
 the vault, opens epoch 1. The epoch denomination is auto-picked as the
 largest tier (5.0 / 2.0 / 1.0 / 0.5 / 0.2 / 0.1 MockUSD) that fits the
 25% epoch cap at the revenue actually generated, so a reproduction may
-open at a different denomination than the v12 demo's 2.0. It writes
+open at a different denomination than the v13 demo's 2.0. It writes
 `contracts/epoch-leaves.json` and `contracts/deploy-output.json`, and
 keeps the operator/ephemeral keys under `contracts/secrets/` (back that
 directory up; losing it loses the claim). Because the script opens the
 epoch in the same run, it cannot publish the leaf file at or before
 `openEpoch` as the Epoch publication procedure below requires: publish
 `epoch-leaves.json` immediately after the run, during the challenge
-period, and disclose that timing (as v9/v10/v11/v12 did), or split the run
+period, and disclose that timing (as v9/v10/v11/v12/v13 did), or split the run
 manually if you need pre-open publication. The stealth claim happens
 only after the 1-day challenge period, as a separate step; the script
 does not fake it:
@@ -358,7 +358,7 @@ python script/claim_epoch.py             # after claimStart; needs deploy-output
 
 ## Demo disclosure & guardrails
 
-The v12 demo is self-generated: the 16 epoch leaves and the tax-generating
+The v13 demo is self-generated: the 16 epoch leaves and the tax-generating
 trades are self-traded testnet activity, not organic holders or volume.
 Guardrails: operator must differ from creator and from guardian; epochs need at least 16
 leaves, at most 25% of unallocated per epoch and 50% rolling 7 days, a
@@ -379,14 +379,14 @@ epochs (v8 and earlier) used a different encoding and do not recompute
 under this definition; they are legacy, not quietly re-labelled.
 
 For every epoch, at or before `openEpoch`, the operator must publish the
-(disclosed exception, v9, v10, v11 and v12 alike: the epoch-1 leaf file reached
+(disclosed exception, v9, v10, v11, v12 and v13 alike: the epoch-1 leaf file reached
 this repo during — not before — the challenge period, so challengers
 had a shorter window than this procedure requires)
 **full** `tools/build_epoch.py` output: leaves, root, leafCount,
 epochId, ruleVersion, snapshot block, threshold, excluded list with
 reason codes, qualified-but-unsubmitted count, inputHash and dataHash —
 not just the leaf hashes. Demo-epoch exception, stated plainly: the
-`epoch-leaves.json` written by `contracts/script/deploy.py` (the v9/v10/v11/v12
+`epoch-leaves.json` written by `contracts/script/deploy.py` (the v9/v10/v11/v12/v13
 published files) carries only chainId, vault, epochId, leafCount,
 leaves, root, ruleVersion, `demo: true`, `inputHash: null`, dataHash and
 a note — there is no snapshot block, threshold, excluded list or
@@ -420,10 +420,15 @@ Hackathon testnet prototype. Not audited, not migrated onto Flap's
 official base classes, no mainnet enable/eligibility obtained. Do not
 use with real funds.
 
-v12 (BUG-HUNT-13, deployed 2026-12-29) rejects code-bearing
-stealth/ephemeral claim addresses (contract / EIP-7702 delegation
-sweeper), pins a beacon storage-layout fingerprint on upgrade, and
-moves claim signatures to EIP-712 typed data (domain VeilVault/1;
-legacy personal_sign signatures from v11 and earlier do not verify
-against v12). The claim script, component, App and zips switched to
-the EIP-712 digest in the same batch as the v12 deployment.
+v13 (BUG-HUNT-14, deployed 2026-12-29) caps gas on external reads
+(quote balanceOf/decimals, launcher role getters) with a
+returndatasize check before copying, so a gas-burning or
+return-bomb external contract cannot brick the veto/emergency-close
+brakes, openEpoch or claim; checkpoints deploy broadcasts before
+sending and archives the previous deployment record/leaf file
+instead of clobbering them; and anchors time to the chain (deploy
+swap deadline from the latest block, App phase from the pinned
+block timestamp, component claim gating on `chainNow()`). Claim
+signatures remain EIP-712 typed data (domain VeilVault/1, since
+v12; legacy personal_sign signatures from v11 and earlier do not
+verify).

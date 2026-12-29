@@ -2154,6 +2154,127 @@ contract VeilAttackTest {
         vault.claim(epochId, eph[0], stealth, proof, _sig(pks[0], vault, epochId, stealth));
         require(stealth.balance == 0.2 ether, "EIP-712 claim paid");
     }
+    // ---- BUG-HUNT-14A: gas/DoS cost surface ----
+    // A quote whose balanceOf burns all forwarded gas (or return-bombs)
+    // must not brick the guardian brake: _syncBestEffort exists for
+    // exactly that, but an uncapped staticcall forwards 63/64 of the
+    // tx gas and Solidity copies all returndata, so the brake OOGs.
+    function _gasEpoch(AtkGasERC20 q) internal returns (VeilVault vault) {
+        vault = _directVault(address(q));
+        q.mint(address(vault), 100 ether);
+        vault.sync();
+        (bytes32 root,,,) = _tree16(vault, 1, 0xE14, 0);
+        avm.prank(operator);
+        vault.openEpoch(root, keccak256("g14"), 1 ether, 16);
+    }
+    function test_atk14_balanceOfGasBurnDoesNotBrickVeto() public {
+        AtkGasERC20 q = new AtkGasERC20();
+        VeilVault vault = _gasEpoch(q);
+        q.setBalanceMode(1); // burn all forwarded gas
+        avm.prank(guardian);
+        (bool ok,) = address(vault).call{gas: 600_000}(abi.encodeCall(VeilVault.vetoEpoch, (1)));
+        require(ok, "veto survives gas-burning balanceOf");
+        require(vault.unallocated() == 100 ether, "reserve returned");
+    }
+    function test_atk14_balanceOfReturnBombDoesNotBrickBrakes() public {
+        AtkGasERC20 q = new AtkGasERC20();
+        VeilVault vault = _gasEpoch(q);
+        q.setBalanceMode(2); // return 1MiB of returndata
+        avm.warp(block.timestamp + 1 days + 1);
+        avm.prank(guardian);
+        (bool ok,) = address(vault).call{gas: 600_000}(abi.encodeCall(VeilVault.emergencyCloseEpoch, (1)));
+        require(ok, "emergencyClose survives return-bomb balanceOf");
+        require(vault.unallocated() == 100 ether, "reserve returned");
+    }
+    function test_atk14_decimalsGasBurnDoesNotBrickOpenEpoch() public {
+        AtkGasERC20 q = new AtkGasERC20();
+        VeilVault vault = _directVault(address(q));
+        q.mint(address(vault), 100 ether);
+        vault.sync();
+        q.setDecimalsBurn(true);
+        (bytes32 root,,,) = _tree16(vault, 1, 0xE17, 0);
+        // Uncapped try decimals() forwards 63/64 of the tx gas to the
+        // burner; the 1/64 left cannot finish openEpoch's writes.
+        avm.prank(operator);
+        (bool ok,) = address(vault).call{gas: 800_000}(
+            abi.encodeCall(VeilVault.openEpoch, (root, keccak256("g14d"), 1 ether, 16)));
+        require(ok, "openEpoch survives gas-burning decimals");
+        require(vault.epochCount() == 1, "epoch opened");
+    }
+    function test_atk14_launcherRoleGasBurnDoesNotBrickClaim() public {
+        AtkGasLauncher gl = new AtkGasLauncher();
+        VeilVault impl = new VeilVault();
+        VeilBeacon beacon = new VeilBeacon(address(impl), address(this), keccak256("VeilVault"));
+        bytes memory init = abi.encodeCall(VeilVault.initialize,
+            (address(0x7A11), address(0), address(gl), operator, guardian, 7 days));
+        VeilVault vault = VeilVault(payable(address(new VeilBeaconProxy(address(beacon), init))));
+        (bool fundOk,) = address(vault).call{value: 20 ether}("");
+        require(fundOk, "fund");
+        (bytes32 root, bytes32[] memory proof, address[] memory eph, uint256[] memory pks) =
+            _tree16(vault, 1, 0xE15, 0);
+        avm.prank(operator);
+        vault.openEpoch(root, keccak256("g14b"), 0.2 ether, 16);
+        avm.warp(block.timestamp + 1 days + 1);
+        gl.setBurn(true); // upgraded/broken launcher role getters burn gas
+        address stealth = address(0x57EA19);
+        bytes memory sig = _sig(pks[0], vault, 1, stealth);
+        (bool ok,) = address(vault).call{gas: 900_000}(
+            abi.encodeCall(VeilVault.claim, (1, eph[0], stealth, proof, sig)));
+        require(ok, "claim survives gas-burning launcher role getters");
+        require(stealth.balance == 0.2 ether, "stealth paid");
+    }
+    // BUG-HUNT-14C: UIs must anchor phase display to chain time, not the
+    // viewer's clock. chainNow() is that anchor (low-level call so this
+    // test compiles and FAILs on the pre-fix source).
+    function test_atk14_chainNowAnchorsPhase() public {
+        (, VeilVault vault) = _launch(keccak256("atk14now"), 3 ether);
+        avm.warp(1_800_000_000);
+        (bool ok, bytes memory ret) =
+            address(vault).call(abi.encodeWithSignature("chainNow()"));
+        require(ok && ret.length == 32, "chainNow exists");
+        require(abi.decode(ret, (uint256)) == 1_800_000_000, "chainNow == block.timestamp");
+    }
+    // Documented gas bounds (pass both ways): worst-case claim proof
+    // depth (65536 leaves) and openEpoch after 40 epochs stay far below
+    // any BSC block gas limit (35M-80M across recent forks).
+    function test_atk14_gasBoundsDepth16AndManyEpochs_documented() public {
+        VeilVault vault = _directVault(address(0));
+        avm.deal(address(vault), 60_000 ether);
+        uint256 pk = 0xE16;
+        address eph = avm.addr(pk);
+        bytes32 node = vault.leafOf(1, eph);
+        bytes32[] memory proof = new bytes32[](16);
+        for (uint256 i = 0; i < 16; ++i) {
+            proof[i] = keccak256(abi.encode("sib14", i));
+            node = _pair(node, proof[i]);
+        }
+        avm.prank(operator);
+        vault.openEpoch(node, keccak256("g14c"), 0.2 ether, 65536);
+        avm.warp(block.timestamp + 1 days + 1);
+        address stealth = address(0x57EA1A);
+        uint256 g0 = gasleft();
+        vault.claim(1, eph, stealth, proof, _sig(pk, vault, 1, stealth));
+        uint256 claimGas = g0 - gasleft();
+        require(stealth.balance == 0.2 ether, "depth-16 claim paid");
+        require(claimGas < 500_000, "depth-16 claim gas bound");
+        // 40 open/veto cycles, then measure the 41st openEpoch
+        // (rolling-window scan is capped at the last 32 epochs).
+        VeilVault v2 = _directVault(address(0));
+        avm.deal(address(v2), 1000 ether);
+        for (uint256 i = 0; i < 40; ++i) {
+            avm.prank(operator);
+            v2.openEpoch(keccak256(abi.encode("r14", i)), keccak256("d14"), 0.2 ether, 16);
+            avm.prank(guardian);
+            v2.vetoEpoch(i + 1);
+            avm.warp(v2.challengeUntil() + 1);
+        }
+        avm.prank(operator);
+        uint256 g1 = gasleft();
+        v2.openEpoch(keccak256("r14-final"), keccak256("d14"), 0.2 ether, 16);
+        uint256 openGas = g1 - gasleft();
+        require(openGas < 350_000, "openEpoch gas bound after 40 epochs");
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.
@@ -2187,4 +2308,38 @@ contract AtkLayoutlessVaultImpl {
     bool internal _initialized = true;
     function initialized() external payable returns (bool) { return _initialized; }
     function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
+}
+
+/// @dev BUG-HUNT-14A: quote token whose balanceOf/decimals burn gas or
+///      return-bomb once armed (broken/paused/upgrade-accident quote).
+contract AtkGasERC20 {
+    uint8 public balanceMode; // 0 normal, 1 burn, 2 return-bomb
+    bool public decimalsBurn;
+    mapping(address => uint256) public balanceOfMap;
+    function setBalanceMode(uint8 m) external { balanceMode = m; }
+    function setDecimalsBurn(bool b) external { decimalsBurn = b; }
+    function mint(address to, uint256 amount) external { balanceOfMap[to] += amount; }
+    function decimals() external view returns (uint8) {
+        if (decimalsBurn) { assembly { for { } 1 { } { } } }
+        return 18;
+    }
+    function balanceOf(address a) external view returns (uint256) {
+        if (balanceMode == 1) { assembly { for { } 1 { } { } } }
+        if (balanceMode == 2) { assembly { return(0, 1048576) } }
+        return balanceOfMap[a];
+    }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOfMap[msg.sender] >= amount, "bal");
+        balanceOfMap[msg.sender] -= amount; balanceOfMap[to] += amount; return true;
+    }
+}
+/// @dev BUG-HUNT-14A: launcher whose role getters burn gas once armed
+///      (bad beacon upgrade); claim/rotation separation checks call them.
+contract AtkGasLauncher {
+    bool public burn;
+    function setBurn(bool b) external { burn = b; }
+    function _maybeBurn() internal view { if (burn) { assembly { for { } 1 { } { } } } }
+    function creator() external view returns (address) { _maybeBurn(); return address(0xC14); }
+    function hub() external view returns (address) { _maybeBurn(); return address(0xC15); }
+    function vaultFactory() external view returns (address) { _maybeBurn(); return address(0xC16); }
 }

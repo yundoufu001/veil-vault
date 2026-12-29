@@ -173,15 +173,34 @@ contract VeilVault {
 
     receive() external payable {}
 
+    /// @dev BUG-HUNT-14A: gas-capped staticcall returning one word.
+    ///      An uncapped call forwards 63/64 of the tx gas, so a quote /
+    ///      launcher getter that burns gas (paused, broken or bad-upgrade
+    ///      contract) OOGs the caller even on the best-effort brake
+    ///      paths, and `bytes memory ret` copies all returndata, so a
+    ///      return-bomb balanceOf memory-expands the caller to death.
+    ///      Cap the gas and check returndatasize before touching it.
+    function _staticUint(address target, bytes memory data, uint256 gasCap)
+        internal view returns (bool ok, uint256 v)
+    {
+        assembly {
+            ok := staticcall(gasCap, target, add(data, 0x20), mload(data), 0x00, 0x20)
+            if iszero(eq(returndatasize(), 0x20)) { ok := 0 }
+            v := mload(0x00)
+        }
+        if (!ok) v = 0;
+    }
+
     function _quoteBalance() internal view returns (uint256) {
         if (quoteToken == address(0)) return address(this).balance;
-        // BUG-HUNT-10: low-level staticcall with exact returndata size; a
-        // reverting / return-bomb balanceOf must fail closed here, and the
-        // brake paths below use the best-effort variant instead.
-        (bool ok, bytes memory ret) =
-            quoteToken.staticcall(abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)));
-        if (!ok || ret.length != 32) revert TransferFailed();
-        return abi.decode(ret, (uint256));
+        // BUG-HUNT-10: exact returndata size; a reverting / return-bomb
+        // balanceOf must fail closed here, and the brake paths below use
+        // the best-effort variant instead. BUG-HUNT-14A: gas-capped
+        // (100k is far above any legit balanceOf, incl. proxies).
+        (bool ok, uint256 bal) = _staticUint(
+            quoteToken, abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)), 100_000);
+        if (!ok) revert TransferFailed();
+        return bal;
     }
 
     function sync() public nonReentrant returns (uint256 delta) { return _sync(); }
@@ -194,10 +213,10 @@ contract VeilVault {
     ///      them during the challenge period. Skip sync, keep accounted.
     function _syncBestEffort() internal {
         if (quoteToken == address(0)) { _sync(); return; }
-        (bool ok, bytes memory ret) =
-            quoteToken.staticcall(abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)));
-        if (!ok || ret.length != 32) { emit SyncSkipped(); return; }
-        _syncWith(abi.decode(ret, (uint256)));
+        (bool ok, uint256 bal) = _staticUint(
+            quoteToken, abi.encodeWithSelector(IERC20.balanceOf.selector, address(this)), 100_000);
+        if (!ok) { emit SyncSkipped(); return; }
+        _syncWith(bal);
     }
 
     function _syncWith(uint256 bal) internal returns (uint256 delta) {
@@ -245,18 +264,18 @@ contract VeilVault {
     ///         operator policy choice, disclosed in the README).
     function minDenomination() public view returns (uint256) {
         if (quoteToken == address(0)) return 1e15; // 0.001 BNB (18 decimals)
-        try IERC20(quoteToken).decimals() returns (uint8 d) {
-            // BUG-HUNT-12A: decimals is a uint8; 10 ** (d - 3) panics for
-            // d > 80, bricking openEpoch with an arithmetic panic instead
-            // of DenominationTooSmall. Cap at 10^77 (largest power of ten
-            // below 2^256); above that no standard denomination can meet
-            // the floor anyway.
-            if (d < 3) return 1;
-            uint256 exp = uint256(d - 3);
-            return 10 ** (exp > 77 ? 77 : exp);
-        } catch {
-            return 1; // nonstandard quote without decimals(): raw units
-        }
+        // BUG-HUNT-14A: capped low-level read; an uncapped try/catch
+        // forwards 63/64 of openEpoch's gas to a gas-burning decimals()
+        // and the 1/64 left cannot finish the epoch writes.
+        (bool ok, uint256 d) = _staticUint(
+            quoteToken, abi.encodeWithSelector(IERC20.decimals.selector), 50_000);
+        if (!ok) return 1; // nonstandard/broken quote: raw units
+        // BUG-HUNT-12A: 10 ** (d - 3) panics for d > 80; cap at 10^77
+        // (largest power of ten below 2^256); above that no standard
+        // denomination can meet the floor anyway.
+        if (d < 3) return 1;
+        uint256 exp = d - 3;
+        return 10 ** (exp > 77 ? 77 : exp);
     }
 
     /// @notice Open an epoch. Operator only (guardian vetoes, never opens).
@@ -569,15 +588,19 @@ contract VeilVault {
         // BUG-HUNT-10: try/catch does NOT catch Solidity's extcodesize
         // revert on a codeless launcher (found by atk10 direct-vault test).
         if (launcher.code.length == 0) return false;
-        try IVeilLauncherRoles(launcher).creator() returns (address c) {
-            if (a == c) return true;
-        } catch {}
-        try IVeilLauncherRoles(launcher).hub() returns (address h) {
-            if (a == h) return true;
-        } catch {}
-        try IVeilLauncherRoles(launcher).vaultFactory() returns (address f) {
-            if (a == f) return true;
-        } catch {}
+        // BUG-HUNT-14A: capped reads (30k each); a bad launcher upgrade
+        // whose role getters burn gas must not brick claim/rotation.
+        // A getter that fails the cap is treated as unreadable, same as
+        // the previous try/catch.
+        (bool okC, uint256 c) = _staticUint(
+            launcher, abi.encodeWithSelector(IVeilLauncherRoles.creator.selector), 30_000);
+        if (okC && a == address(uint160(c))) return true;
+        (bool okH, uint256 h) = _staticUint(
+            launcher, abi.encodeWithSelector(IVeilLauncherRoles.hub.selector), 30_000);
+        if (okH && a == address(uint160(h))) return true;
+        (bool okF, uint256 f) = _staticUint(
+            launcher, abi.encodeWithSelector(IVeilLauncherRoles.vaultFactory.selector), 30_000);
+        if (okF && a == address(uint160(f))) return true;
         return false;
     }
 
@@ -660,6 +683,14 @@ contract VeilVault {
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilVault"); }
 
+    /// @notice BUG-HUNT-14C: chain-time anchor for UIs. Phase display /
+    ///         claim-button gating must not use the viewer's local
+    ///         clock: a fast clock enables claim during the challenge
+    ///         period (revert + gas burn), a slow clock hides an open
+    ///         window or enables claim after the deadline. UIs read
+    ///         chainNow() with the epoch and tick locally from there.
+    function chainNow() external view returns (uint256) { return block.timestamp; }
+
     /// @notice Storage-layout fingerprint (BUG-HUNT-13C): hash of the
     ///         canonical slot assignment below. The beacon pins the
     ///         fingerprint of its first implementation and refuses an
@@ -711,8 +742,9 @@ contract VeilVault {
         // falls back to raw units (0) instead of a wrong 18.
         uint8 quoteDecimals = 18;
         if (quoteToken != address(0)) {
-            try IERC20(quoteToken).decimals() returns (uint8 d) { quoteDecimals = d; }
-            catch { quoteDecimals = 0; }
+            (bool ok, uint256 d) = _staticUint(
+                quoteToken, abi.encodeWithSelector(IERC20.decimals.selector), 50_000);
+            quoteDecimals = ok && d <= 255 ? uint8(d) : 0;
         }
         schema.vaultType = "VeilVault";
         schema.description =

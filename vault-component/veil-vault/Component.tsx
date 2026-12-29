@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0x2190C8543De036DF5401C14B64a922244e305044";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x2019bfceB0bC3B95A762Ed6d2B9f6A7Abee27777"];
+const EXPECTED_FACTORY_ADDRESS = "0x3cc440Db7cA657910312463a10536Cab17707D25";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x735F836AFde1419183Dc5E6650403dBfedF57777"];
 // manifest.json carries no vault address, so vault-vs-manifest cannot be
 // asserted from props; it is reported as unverified, never as verified.
 
@@ -123,6 +123,12 @@ export default function VeilVault(_props: VaultComponentProps) {
   const [proofInput, setProofInput] = useState("");
   const [signature, setSignature] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  // BUG-HUNT-14C: chain-time anchor. Phase/claim gating must not use
+  // the viewer's clock (fast clock enables claim in challenge -> revert
+  // + gas; slow clock hides an open window). chainNow() is read with
+  // each load and ticked locally from the anchor; pre-chainNow vaults
+  // fall back to local time.
+  const [chainAnchor, setChainAnchor] = useState<{ chainSeconds: number; localMs: number } | null>(null);
   const [previewConfirmed, setPreviewConfirmed] = useState(false);
   const [claimEpoch, setClaimEpoch] = useState<{ id: bigint; info: EpochInfo } | null>(null);
   const [onChainDigest, setOnChainDigest] = useState<string | null>(null);
@@ -157,7 +163,9 @@ export default function VeilVault(_props: VaultComponentProps) {
               : t("states.riskMissing");
   const riskTone = riskLevel === null || riskLevel === 0 || riskLevel >= 4 ? "danger" : riskLevel >= 3 ? "warning" : "success";
   const wrongNetwork = sdk.wallet.isWrongNetwork;
-  const nowSeconds = Math.floor(now / 1000);
+  const nowSeconds = chainAnchor
+    ? chainAnchor.chainSeconds + Math.max(0, Math.floor((now - chainAnchor.localMs) / 1000))
+    : Math.floor(now / 1000);
   const epoch = snapshot?.epoch;
   const epochStatus = !snapshot
     ? t("states.loading")
@@ -217,7 +225,11 @@ export default function VeilVault(_props: VaultComponentProps) {
             args: [epochCount],
           })
         : undefined;
+    const chainNow = await sdk
+      .readContract<bigint>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "chainNow" })
+      .catch(() => null);
     if (seq !== loadSeqRef.current) return;
+    if (chainNow !== null) setChainAnchor({ chainSeconds: Number(chainNow), localMs: Date.now() });
     setSnapshot({
       taxToken,
       quoteToken,

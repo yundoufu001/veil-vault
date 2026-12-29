@@ -186,6 +186,43 @@ def atomic_write_json(path, obj, mode=0o644):
         raise
 
 
+def archive_if_exists(path):
+    """Move an existing checkpoint/leaf file aside (BUG-HUNT-14B):
+    overwriting deploy-output.json / epoch-leaves.json destroys the
+    only record of a deployment/epoch already paid for. Returns the
+    archive path or None."""
+    if not os.path.exists(path):
+        return None
+    archive = path + f".bak-{int(time.time())}"
+    os.replace(path, archive)
+    print(f"archived previous {os.path.basename(path)} to {archive}")
+    return archive
+
+
+def prev_deployment_blocking(prev):
+    """True if a previous deploy-output records any broadcast tx
+    (completed or merely pending): rerunning would double-deploy."""
+    return isinstance(prev, dict) and any(
+        isinstance(v, dict) and v.get("tx") for v in prev.values())
+
+
+def checkpoint_pending(out, label, tx_hash, path):
+    """Record a signed tx BEFORE broadcast (BUG-HUNT-14B): a crash or
+    receipt-wait timeout after send_raw_transaction previously left no
+    record of the paid tx, the rerun guard saw no deployment, and a
+    rerun redeployed everything (orphaning the first run, reusing the
+    consumed salt). Pending record makes the rerun guard block."""
+    out[label] = {"tx": tx_hash, "pending": True}
+    atomic_write_json(path, out)
+
+
+def chain_deadline(w3, seconds=3600):
+    """Swap deadline from chain time (BUG-HUNT-14C), not the local
+    clock: a PC clock behind chain time by >1h made every trade swap
+    revert after the launch was already paid for."""
+    return int(w3.eth.get_block("latest")["timestamp"]) + seconds
+
+
 def capped_gas_price(w3):
     # BUG-HUNT-12B: RPC-quoted gasPrice was unbounded in deploy (claim
     # already capped at 50 gwei); a lying RPC could burn the balance.
@@ -216,16 +253,26 @@ def main():
     # everything from scratch, burning tBNB and orphaning the previous
     # deployment's checkpoint. Resume scripts handle partial runs.
     prev_output = os.path.join(BASE, "deploy-output.json")
-    if os.path.exists(prev_output) and os.environ.get("VEIL_FORCE_NEW_DEPLOY") != "1":
+    if os.path.exists(prev_output):
         try:
             prev = json.load(open(prev_output))
         except ValueError:
             prev = {}
-        if isinstance(prev, dict) and any(
-                isinstance(v, dict) and v.get("tx") for v in prev.values()):
-            sys.exit("BLOCKED: deploy-output.json already records a deployment "
-                     f"(vault={prev.get('vault')}); archive it (and epoch-leaves.json) "
-                     "explicitly, or set VEIL_FORCE_NEW_DEPLOY=1, before deploying again")
+        if prev_deployment_blocking(prev):
+            if os.environ.get("VEIL_FORCE_NEW_DEPLOY") != "1":
+                pending = [k for k, v in prev.items()
+                           if isinstance(v, dict) and v.get("pending")]
+                sys.exit("BLOCKED: deploy-output.json already records a deployment "
+                         f"(vault={prev.get('vault')}"
+                         + (f", PENDING txs {pending}: a previous run crashed after "
+                            "broadcast; check those receipts on-chain and resume, "
+                            "do not redeploy" if pending else "")
+                         + "); archive it (and epoch-leaves.json) explicitly, or set "
+                         "VEIL_FORCE_NEW_DEPLOY=1, before deploying again")
+            # Forced new deploy: archive, never clobber, the old record
+            # (the first checkpoint of this run used to overwrite it
+            # before any tx of this run had landed).
+            archive_if_exists(prev_output)
     acct = Account.from_key(load_key())
     me = acct.address
     balance = w3.eth.get_balance(me)
@@ -277,6 +324,8 @@ def main():
         tx.pop("maxPriorityFeePerGas", None)
         tx.setdefault("gasPrice", capped_gas_price(w3))
         signed = acct.sign_transaction(tx)
+        checkpoint_pending(OUT, label, signed.hash.hex(),
+                           os.path.join(BASE, "deploy-output.json"))
         h = w3.eth.send_raw_transaction(signed.raw_transaction)
         receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
         nonce += 1
@@ -297,6 +346,9 @@ def main():
         if not receipt.contractAddress:
             sys.exit(f"FAILED: {label} receipt has no contractAddress")
         OUT[label]["address"] = receipt.contractAddress
+        # Checkpoint the address now: send()'s checkpoint predates it,
+        # so a crash before the next tx lost the factory address record.
+        atomic_write_json(os.path.join(BASE, "deploy-output.json"), OUT)
         return w3.eth.contract(address=receipt.contractAddress, abi=art["abi"])
 
     def call(contract, fn, args, label, value=0, gas=3_000_000):
@@ -422,7 +474,7 @@ def main():
     # exhausted by the first sells and a later sell reverts (v6 deploy hit
     # this at trade_sell_2).
     call(usd, "approve", [V2_ROUTER, 800 * 10**18], "approve_router_usd", gas=200_000)
-    deadline = int(time.time()) + 3600
+    deadline = chain_deadline(w3)
     for i in range(4):
         call(router, "swapExactTokensForTokensSupportingFeeOnTransferTokens",
              [200 * 10**18, 0, [MOCK_USD, token], me, deadline], f"trade_buy_{i}", gas=1_000_000)
@@ -493,6 +545,7 @@ def main():
     # needs to recompute root and dataHash (tools/verify_datahash.py).
     # Legacy snake_case keys are kept for older local tooling; the
     # camelCase keys are the v1 format.
+    archive_if_exists(os.path.join(BASE, "epoch-leaves.json"))
     atomic_write_json(os.path.join(BASE, "epoch-leaves.json"), {"chainId": 97, "vault": vault_addr,
                    "epochId": epoch_id, "epoch_id": epoch_id,
                    "leafCount": len(leaves),
@@ -529,6 +582,8 @@ def main():
         {"from": operator_addr, "gas": 500_000, "nonce": op_nonce, "chainId": 97,
          "gasPrice": capped_gas_price(w3)})
     signed = operator_acct.sign_transaction(tx)
+    checkpoint_pending(OUT, "open_epoch", signed.hash.hex(),
+                       os.path.join(BASE, "deploy-output.json"))
     h = w3.eth.send_raw_transaction(signed.raw_transaction)
     receipt = w3.eth.wait_for_transaction_receipt(h, timeout=180)
     OUT["open_epoch"] = {"tx": h.hex(), "gasUsed": receipt.gasUsed, "status": receipt.status}
