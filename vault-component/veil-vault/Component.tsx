@@ -15,7 +15,7 @@ import { Activity, ArrowRight, ShieldCheck, Wallet } from "lucide-react";
 import { AddressLink, Alert, Button, Card, CardContent, CardHeader, CardTitle, DetailTile, Input, Metric, StatusBadge, TxButton } from "@/src/ui";
 import type { TxButtonState } from "@/src/ui";
 import { encodeAbiParameters, encodePacked, keccak256 } from "viem";
-import { vaultAbi } from "./VaultABI";
+import { launcherAbi, vaultAbi } from "./VaultABI";
 
 type EpochTuple = readonly [string, string, bigint, bigint, bigint, bigint, bigint, boolean];
 type ActionKey = "claim" | "sync";
@@ -30,10 +30,20 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xc50bFB7051e604c14D0de6C6a2961486D84252e2";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x51aD934ED0472dC2bf0e33B40DCEdbB330867777"];
-// manifest.json carries no vault address, so vault-vs-manifest cannot be
-// asserted from props; it is reported as unverified, never as verified.
+const EXPECTED_FACTORY_ADDRESS = "0xEE02e8030b4A4E4aDE08a5DBa49a9B5c396Addf7";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x05Cd190eb561e238b44f665C644257A790487777"];
+// BUG-HUNT-17C: pin the vault itself, like factory/token above. The
+// vault check previously stayed "unverified" while claim remained
+// enabled, and factory/token checks compared host-supplied strings:
+// a clone vault (anyone can deploy a beacon proxy over the real
+// beacon, initialize it with the real taxToken and attacker
+// operator/guardian) passed binding with no mismatch, harvesting the
+// ephemeral->stealth link from a claim signed against the clone.
+// This artifact is already deployment-pinned (chain/factory/token);
+// the vault pin completes it. Update with manifest on every redeploy.
+const EXPECTED_VAULT_ADDRESS = "0xf79eA49D96e22267Abb90C72501d14A9e7a5a417";
+// Declared in manifest externalContracts (read-only provenance reads).
+const EXPECTED_LAUNCHER_ADDRESS = "0xB96ACEBD3C1321F2B2145e30399BCDA2C7553Db6";
 
 type EpochPhase = "none" | "challenge" | "open" | "closed" | "ended" | "exhausted";
 type EpochInfo = { denomination: bigint; leafCount: bigint; claimedCount: bigint; claimStart: bigint; deadline: bigint; closed: boolean };
@@ -114,6 +124,9 @@ function computeClaimDigest(vault: string, epochId: bigint, stealth: string): st
 
 interface VaultSnapshot {
   taxToken: Address | null;
+  launcher: Address | null;
+  launcherFactory: Address | null;
+  launcherToken: Address | null;
   quoteToken: Address;
   quoteSymbol: string;
   quoteDecimals: number;
@@ -217,8 +230,9 @@ export default function VeilVault(_props: VaultComponentProps) {
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    const [taxToken, quoteToken, operator, guardian, epochCount, unallocated, totalClaimed] = await Promise.all([
+    const [taxToken, launcher, quoteToken, operator, guardian, epochCount, unallocated, totalClaimed] = await Promise.all([
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "taxToken" }).catch(() => null),
+      sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "launcher" }).catch(() => null),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "quoteToken" }),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "operator" }),
       sdk.readContract<Address>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "guardian" }),
@@ -226,6 +240,14 @@ export default function VeilVault(_props: VaultComponentProps) {
       sdk.readContract<bigint>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "unallocated" }),
       sdk.readContract<bigint>({ contract: "vault", address: context.vaultAddress, abi: vaultAbi, functionName: "totalClaimed" }),
     ]);
+    // 17C: factory provenance from chain via the vault's launcher,
+    // not the host-supplied factoryAddress string.
+    const [launcherFactory, launcherToken] = launcher
+      ? await Promise.all([
+          sdk.readContract<Address>({ contract: "vault", address: EXPECTED_LAUNCHER_ADDRESS as Address, abi: launcherAbi, functionName: "vaultFactory" }).catch(() => null),
+          sdk.readContract<Address>({ contract: "vault", address: EXPECTED_LAUNCHER_ADDRESS as Address, abi: launcherAbi, functionName: "token" }).catch(() => null),
+        ])
+      : [null, null];
     const [quoteSymbol, quoteDecimals] =
       quoteToken !== ZERO_ADDRESS
         ? await Promise.all([
@@ -254,6 +276,9 @@ export default function VeilVault(_props: VaultComponentProps) {
     if (chainNow !== null) setChainAnchor({ chainSeconds: Number(chainNow), localMs: Date.now() });
     setSnapshot({
       taxToken,
+      launcher,
+      launcherFactory,
+      launcherToken,
       quoteToken,
       quoteSymbol,
       quoteDecimals,
@@ -351,9 +376,12 @@ export default function VeilVault(_props: VaultComponentProps) {
     },
     {
       key: "factory",
-      status: !context.factoryAddress ? "unverified" : sameAddress(context.factoryAddress, EXPECTED_FACTORY_ADDRESS) ? "verified" : "mismatch",
+      // 17C: on-chain launcher.vaultFactory() wins over the host string.
+      status: snapshot?.launcherFactory
+        ? sameAddress(snapshot.launcherFactory, EXPECTED_FACTORY_ADDRESS) ? "verified" : "mismatch"
+        : !context.factoryAddress ? "unverified" : sameAddress(context.factoryAddress, EXPECTED_FACTORY_ADDRESS) ? "unverified" : "mismatch",
       expected: EXPECTED_FACTORY_ADDRESS,
-      actual: context.factoryAddress || "-",
+      actual: snapshot?.launcherFactory || context.factoryAddress || "-",
     },
     {
       key: "token",
@@ -372,10 +400,17 @@ export default function VeilVault(_props: VaultComponentProps) {
       actual: snapshot?.taxToken || "-",
     },
     {
+      key: "launcher",
+      status: !snapshot?.launcher ? "unverified" : sameAddress(snapshot.launcher, EXPECTED_LAUNCHER_ADDRESS) ? "verified" : "mismatch",
+      expected: EXPECTED_LAUNCHER_ADDRESS,
+      actual: snapshot?.launcher || "-",
+    },
+    {
       key: "vault",
-      // No vault address in manifest/props to assert against.
-      status: !context.vaultAddress || sameAddress(context.vaultAddress, ZERO_ADDRESS) ? "mismatch" : "unverified",
-      expected: "-",
+      // 17C: pinned deployment vault; a clone vault is a mismatch and
+      // disables claim/sync via bindingMismatch.
+      status: sameAddress(context.vaultAddress, EXPECTED_VAULT_ADDRESS) ? "verified" : "mismatch",
+      expected: EXPECTED_VAULT_ADDRESS,
       actual: context.vaultAddress || "-",
     },
   ];

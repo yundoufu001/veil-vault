@@ -2,6 +2,8 @@ import { parseAbi } from "viem";
 
 export const vaultAbi = parseAbi([
   "function taxToken() view returns (address)",
+  "function launcher() view returns (address)",
+  "function claimWindow() view returns (uint256)",
   "function quoteToken() view returns (address)",
   "function operator() view returns (address)",
   "function guardian() view returns (address)",
@@ -34,4 +36,14 @@ export const vaultAbi = parseAbi([
   "event RevenueSynced(uint256 delta, uint256 unallocated)",
   "event EpochOpened(uint256 indexed epochId, bytes32 root, bytes32 dataHash, uint256 denomination, uint256 leafCount, uint256 claimStart, uint256 deadline)",
   "event Claimed(uint256 indexed epochId, address stealthRecipient, uint256 denomination)",
+]);
+
+// BUG-HUNT-17C: provenance reads on the vault's launcher. The factory
+// binding must come from chain (launcher.vaultFactory()), not from a
+// host-supplied string a clone-vault page can simply echo back.
+export const launcherAbi = parseAbi([
+  "function vaultFactory() view returns (address)",
+  "function token() view returns (address)",
+  "function hub() view returns (address)",
+  "function creator() view returns (address)",
 ]);

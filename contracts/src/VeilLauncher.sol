@@ -44,6 +44,16 @@ contract VeilLauncher {
     uint256 public constant MIN_CREATOR_BUY = 400_000 ether;
     uint16 public constant VAULT_SLOT_BPS = 9000;
     uint16 public constant BUY_TAX_BPS = 1000;
+    // BUG-HUNT-17A: identity-string bounds. name/symbol/meta were
+    // unbounded, so a creator could store kilobyte-scale strings that
+    // description() readers, indexers (LauncherInitialized carries
+    // name/symbol) and Portal token creation must copy forever --
+    // description() <4KB was asserted for the demo config but enforced
+    // for nobody. Caps are generous vs real tokens (meta is a CID);
+    // at the caps description() stays <4KB (atk17 boundary test).
+    uint256 public constant MAX_NAME_BYTES = 128;
+    uint256 public constant MAX_SYMBOL_BYTES = 64;
+    uint256 public constant MAX_META_BYTES = 512;
     uint16 public constant SELL_TAX_BPS = 1000;
 
     address public hub;
@@ -147,6 +157,8 @@ contract VeilLauncher {
         ) revert InvalidConfig();
         if (c.targetRaise == 0 || c.saleDays == 0 || c.claimDays == 0) revert InvalidConfig();
         if (bytes(c.name).length == 0 || bytes(c.symbol).length == 0) revert InvalidConfig();
+        if (bytes(c.name).length > MAX_NAME_BYTES || bytes(c.symbol).length > MAX_SYMBOL_BYTES
+            || bytes(c.meta).length > MAX_META_BYTES) revert InvalidConfig(); // 17A
         bytes32 salt = _parseSalt(c.saltHex);
         _initialized = true;
         hub = hub_;

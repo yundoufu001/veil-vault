@@ -2370,6 +2370,66 @@ contract VeilAttackTest {
             "shortfall must not emit RevenueSynced(0)");
     }
 
+    // ---- BUG-HUNT-17A: unbounded identity strings / fee-config array ----
+    // name/symbol/meta had no length bound: a creator could store
+    // kilobyte-scale strings that every description() reader, indexer
+    // (LauncherInitialized carries name/symbol) and the Portal token
+    // creation must then copy forever; description() was already
+    // asserted <4KB for the demo config but nothing enforced it for
+    // arbitrary creators. Likewise newVault scanned an unbounded
+    // feeConfigs array. Bounds must reject at creation, not after raise.
+    function _repeat(uint256 n) internal pure returns (string memory) {
+        bytes memory b = new bytes(n);
+        for (uint256 i = 0; i < n; ++i) b[i] = "A";
+        return string(b);
+    }
+    function test_atk17_oversizedNameRejected() public {
+        VeilConfig memory c = _config(keccak256("atk17name"), 3 ether);
+        c.name = _repeat(4096);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+    function test_atk17_oversizedSymbolRejected() public {
+        VeilConfig memory c = _config(keccak256("atk17sym"), 3 ether);
+        c.symbol = _repeat(1024);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+    function test_atk17_oversizedMetaRejected() public {
+        VeilConfig memory c = _config(keccak256("atk17meta"), 3 ether);
+        c.meta = _repeat(8192);
+        avm.prank(creator);
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+    function test_atk17_boundaryStringsAccepted() public {
+        VeilConfig memory c = _config(keccak256("atk17ok"), 3 ether);
+        c.name = _repeat(128); c.symbol = _repeat(64); c.meta = _repeat(512);
+        avm.prank(creator);
+        address launcher = portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        require(bytes(VeilLauncher(payable(launcher)).description()).length < 4096,
+            "description bounded at max strings");
+    }
+    function test_atk17_feeConfigArrayBounded() public {
+        (VeilLauncher launcher,) = _launch(keccak256("atk17fee"), 3 ether);
+        CreateTaxTokenParams memory p;
+        p.totalSupply = 1_000_000 ether; p.poolToken = p.totalSupply;
+        p.poolQuote = 1 ether; p.creatorBuyQuote = 1 ether;
+        p.feeConfigs = new FeeConfig[](64);
+        bytes memory vaultData = abi.encode(address(launcher), operator, uint16(7), address(0));
+        p.feeConfigs[0] = FeeConfig({feeType: FeeSlotType.VAULT, bps: 9000,
+            configData: abi.encode(FeeConfigVault({vaultFactory: address(vaultFactory), vaultData: vaultData}))});
+        for (uint256 i = 1; i < 64; ++i) {
+            p.feeConfigs[i] = FeeConfig({feeType: FeeSlotType.NONE, bps: 0, configData: ""});
+        }
+        Distribution memory d;
+        avm.prank(address(portal));
+        avm.expectRevert();
+        vaultFactory.newVault(address(0x7A17), address(launcher), 0, abi.encode(p, d));
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.

@@ -30,6 +30,46 @@ RPC = os.environ.get("VEIL_RPC", "https://data-seed-prebsc-1-s1.binance.org:8545
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _strict_object(pairs):
+    """BUG-HUNT-17B: duplicate JSON keys are a parser differential
+    (RFC 8259: behaviour unpredictable; Python last-wins, other parsers
+    first-wins/reject). deploy-output/key files must not carry two
+    meanings for vault/epoch/key. NOTE: this file is deliberately NOT
+    synced to the PC before the 2026-12-30 v15 claim, which runs the
+    previous version; the strict loader rides the next full cycle."""
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _check_depth(obj, max_depth=100):
+    """Iterative depth bound: deeply nested JSON must be a clean
+    rejection, not a RecursionError traceback in a later walk."""
+    stack = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting deeper than {max_depth}")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+    return obj
+
+
+def load_json_strict(path, max_bytes=16 * 1024 * 1024):
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+    with open(path, encoding="utf-8") as f:
+        return _check_depth(json.load(
+            f, object_pairs_hook=_strict_object,
+            parse_constant=lambda name: (_ for _ in ()).throw(
+                ValueError(f"non-JSON constant {name}"))))
+
+
 def atomic_write_json(path, obj, mode=0o600):
     """Tmp+fsync+replace at `mode`; a pre-existing loose-permission file
     never stays loose and a crash never truncates the previous file."""
@@ -113,7 +153,7 @@ def main():
         if i + 1 >= len(sys.argv):
             sys.exit("BLOCKED: --expect-vault needs an address")
         expect_vault = sys.argv[i + 1]
-    out = json.load(open(os.path.join(BASE, "deploy-output.json")))
+    out = load_json_strict(os.path.join(BASE, "deploy-output.json"))
     vault_addr = norm_addr(out.get("vault"), "deploy-output vault")
     if vault_addr == "0x" + "00" * 20:
         sys.exit("BLOCKED: deploy-output vault is the zero address")
@@ -150,7 +190,7 @@ def main():
         return head
 
     check_rpc_fresh("before reading epoch state")
-    art = json.load(open(os.path.join(BASE, "out", "VeilVault.sol", "VeilVault.json")))
+    art = load_json_strict(os.path.join(BASE, "out", "VeilVault.sol", "VeilVault.json"), 64 * 1024 * 1024)
     vault = w3.eth.contract(address=vault_addr, abi=art["abi"])
     challenge_until = vault.functions.challengeUntil().call()
     epoch = vault.functions.epochs(epoch_id).call()
@@ -193,7 +233,7 @@ def main():
                  "to accept that risk.")
 
     ephemerals = [Account.from_key(e["key"]) for e in
-                  json.load(open(os.path.join(BASE, "secrets", "ephemeral-keys.json")))]
+                  load_json_strict(os.path.join(BASE, "secrets", "ephemeral-keys.json"))]
     # First unused ephemeral: always taking [0] makes every rerun / second
     # claim revert EphemeralReused after paying gas.
     eph = next((a for a in ephemerals
@@ -228,7 +268,7 @@ def main():
             os.chmod(stealth_path, 0o600)  # never leave a claim key loose
         except OSError:
             pass
-        stealth = Account.from_key(json.load(open(stealth_path))["key"])
+        stealth = Account.from_key(load_json_strict(stealth_path)["key"])
     else:
         stealth = Account.create()
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(stealth_path))

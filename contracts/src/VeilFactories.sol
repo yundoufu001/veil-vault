@@ -62,6 +62,9 @@ contract VeilLauncherFactory {
 
     function newLauncher(address creator, bytes calldata data) external payable returns (address launcher) {
         if (msg.sender != hub) revert NotHub(msg.sender);
+        // BUG-HUNT-17A: bounded config payload (max strings encode to
+        // ~1.4KB); reject oversized calldata before abi.decode copies it.
+        if (data.length > 4096) revert InvalidData();
         VeilConfig memory c = abi.decode(data, (VeilConfig));
         // Note: no re-encode equality check; off-chain encoders may add a tuple offset.
         if (c.targetRaise == 0 || c.targetRaise > MAX_TARGET) revert TargetOutOfRange(c.targetRaise);
@@ -162,9 +165,9 @@ contract VeilLauncherFactory {
         schema.description =
             "VeilVault launch: raise to target; half seeds the pool, half buys in the launch tx for pro-rata contributor claims (no vesting: claimable immediately, roughly 45% of supply at the opening price in the demo; the creator may also contribute, there is no per-contributor cap, and contributors cannot withdraw before launch/cancel/deadline -- creator/guardian may cancel any time before launch). 90% of tax (10%/10%, 30 days) funds uniform-denomination privacy reward epochs, 10% burned. Missed target or cancellation refunds in full. Creation fee is the non-refundable salt-lock fee. Target must clear the Flap creation floor (pool half).";
         FieldDescriptor[] memory f = new FieldDescriptor[](9);
-        f[0] = FieldDescriptor("name", "string", "Token name", 0);
-        f[1] = FieldDescriptor("symbol", "string", "Token symbol", 0);
-        f[2] = FieldDescriptor("meta", "metadata", "Logo and token details (metadata JSON CID)", 0);
+        f[0] = FieldDescriptor("name", "string", "Token name (max 128 bytes)", 0);
+        f[1] = FieldDescriptor("symbol", "string", "Token symbol (max 64 bytes)", 0);
+        f[2] = FieldDescriptor("meta", "metadata", "Logo and token details (metadata JSON CID, max 512 bytes)", 0);
         f[3] = FieldDescriptor("saltHex", "string", "CREATE2 salt hex (token address must end in 0x7777); single-use per creator, generate a fresh one per launch", 0);
         // Official amount:BNB semantics: decimals = 18, entering 5 in the
         // form yields 5e18. targetRaise is denominated in the quote token's
@@ -236,6 +239,9 @@ contract VeilVaultFactory {
         if (d.target != DistributionTarget.NONE || d.amount != 0) revert UnexpectedDistribution();
         if (p.poolToken != p.totalSupply) revert UnexpectedDistribution();
         if (p.poolQuote == 0 || p.creatorBuyQuote == 0) revert UnexpectedDistribution(); // contributor buy required
+        // BUG-HUNT-17A: bound the fee-config scan (legit launches carry
+        // 2 slots); an unbounded array is hub-supplied loop gas.
+        if (p.feeConfigs.length > 16) revert VaultSlotMismatch();
         bytes memory vaultData;
         uint256 vaultSlots;
         for (uint256 i = 0; i < p.feeConfigs.length; ++i) {

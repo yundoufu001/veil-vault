@@ -73,6 +73,46 @@ DATA_HASH_DEFINITION = (
 DEMO_RULE_VERSION = "veil-demo-deployer-generated-v1"
 
 
+
+def _strict_object(pairs):
+    """BUG-HUNT-17B: duplicate JSON keys are a parser differential
+    (RFC 8259: behaviour unpredictable; Python last-wins, other parsers
+    first-wins/reject). deploy-output/key files must not carry two
+    meanings for vault/epoch/key. Checkpoint/deploy-output/key files
+    are parsed strictly."""
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _check_depth(obj, max_depth=100):
+    """Iterative depth bound: deeply nested JSON must be a clean
+    rejection, not a RecursionError traceback in a later walk."""
+    stack = [(obj, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"JSON nesting deeper than {max_depth}")
+        if isinstance(cur, dict):
+            stack.extend((v, depth + 1) for v in cur.values())
+        elif isinstance(cur, list):
+            stack.extend((v, depth + 1) for v in cur)
+    return obj
+
+
+def load_json_strict(path, max_bytes=16 * 1024 * 1024):
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError(f"file exceeds {max_bytes} bytes: {path}")
+    with open(path, encoding="utf-8") as f:
+        return _check_depth(json.load(
+            f, object_pairs_hook=_strict_object,
+            parse_constant=lambda name: (_ for _ in ()).throw(
+                ValueError(f"non-JSON constant {name}"))))
+
+
 def _compute_data_hash_fallback(epoch_id, leaves, rule_version):
     """Byte-identical copy of tools/build_epoch.py compute_data_hash, used
     only when that file is not present next to this deployment tree (the
@@ -156,7 +196,8 @@ def artifact(name):
             sys.exit(f"BLOCKED: artifact {hits[0]} is older than contracts/src; "
                      "run forge build so the deployed bytecode matches the source")
     with open(hits[0]) as f:
-        return json.load(f)
+        return json.load(f, object_pairs_hook=_strict_object,
+                         parse_constant=lambda name: (_ for _ in ()).throw(ValueError(f'non-JSON constant {name}')))
 
 
 def load_key():
@@ -255,7 +296,7 @@ def main():
     prev_output = os.path.join(BASE, "deploy-output.json")
     if os.path.exists(prev_output):
         try:
-            prev = json.load(open(prev_output))
+            prev = load_json_strict(prev_output)
         except ValueError:
             prev = {}
         if prev_deployment_blocking(prev):
@@ -299,7 +340,7 @@ def main():
             os.chmod(op_path, 0o600)
         except OSError:
             pass
-        operator_acct = Account.from_key(json.load(open(op_path))["key"])
+        operator_acct = Account.from_key(load_json_strict(op_path)["key"])
     else:
         operator_acct = Account.create()
         atomic_write_json(op_path, {"address": operator_acct.address,
