@@ -789,7 +789,7 @@ contract VeilVault {
             "VeilVault: 90% of tax revenue routes here (10% burned); all of it funds uniform-denomination ",
             "privacy reward epochs, no fee and no commission. Recipients: eligible holders claiming one ",
             "standard denomination per epoch to a fresh stealth address (Merkle eligibility + nullifier; ",
-            "pseudonymous claiming, not anonymous, not ZK; operator ",
+            "pseudonymous claiming, not anonymous, not ZK, not ERC-5564; operator ",
             Str.toHex(operator),
             " publishes epoch roots under on-chain caps, guardian ",
             Str.toHex(guardian),
@@ -818,69 +818,126 @@ contract VeilVault {
             quoteDecimals = ok && d <= 255 ? uint8(d) : 0;
         }
         schema.vaultType = "VeilVault";
+        // DEEP4 F2/F4 disclosure in-schema: openEpoch is operator-only
+        // (Guardian cannot openEpoch -- deliberate deviation from the
+        // Flap checklist "every permissioned function must also accept
+        // the Guardian"; the guardian vetoes/emergency-closes/rotates
+        // instead, so one compromised key cannot both publish and
+        // approve an epoch), and the stealth recipient is a fresh
+        // one-time address, not ERC-5564 (no meta-address/announcer;
+        // the operator knows the ephemeral-to-holder mapping).
         schema.description =
-            "Privacy reward epochs: claim a uniform standard denomination to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.";
-        schema.methods = new VaultMethodSchema[](13);
+            "Uniform-denomination privacy reward epochs (Merkle + ephemeral signature). Pseudonymous, not anonymous/ZK, not ERC-5564 (operator knows mapping). Guardian cannot openEpoch (checklist deviation; veto/close/rotate only).";
+        // DEEP4 F1: list every user/keeper-facing method (all write
+        // methods plus the views a claimant/keeper needs). Pure state
+        // getters/constants are ABI reads, not UI panel methods --
+        // listing all 51 external/public entry points pushed the
+        // implementation past the EIP-170 24,576-byte limit (30,752
+        // bytes, factory creation reverts on chain 97), so the schema
+        // covers the 25 panel methods and the component/App read the
+        // remaining getters via VaultABI.
+        schema.methods = new VaultMethodSchema[](25);
         VaultMethodSchema memory m;
-        m.name = "claim"; m.description = "Claim one epoch denomination to a stealth recipient (relayer-friendly).";
+        m.name = "claim"; m.description = "Claim denomination to stealth recipient.";
         m.inputs = new FieldDescriptor[](5);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("ephemeral", "address", "One-time eligibility key", 0);
         m.inputs[2] = FieldDescriptor("stealthRecipient", "address", "Fresh stealth recipient", 0);
         m.inputs[3] = FieldDescriptor("proof", "bytes32[]", "Merkle proof", 0);
-        m.inputs[4] = FieldDescriptor("signature", "bytes", "Ephemeral EIP-712 signature over Claim(epochId, stealthRecipient), domain VeilVault/1", 0);
+        m.inputs[4] = FieldDescriptor("signature", "bytes", "EIP-712 Claim signature (VeilVault/1)", 0);
         // claim pays out of the vault; it pulls nothing from the caller, so
         // approvals is truthfully empty (likewise every method below: none
-        // of the 13 performs a transferFrom). Void methods keep empty
+        // of the 25 performs a transferFrom). Void methods keep empty
         // outputs; methods with return values declare them.
         m.outputs = new FieldDescriptor[](0); m.approvals = new ApproveAction[](0); m.isWriteMethod = true;
         schema.methods[0] = m;
-        m = _simple("openEpoch", "Operator: publish eligibility root + leaf-list dataHash, fix standard denomination.", true, 4);
+        m = _simple("openEpoch", "Operator: publish root+dataHash, fix denomination.", true, 4);
         m.inputs[0] = FieldDescriptor("root", "bytes32", "Merkle root", 0);
         m.inputs[1] = FieldDescriptor("dataHash", "bytes32", "Published leaf list hash", 0);
-        m.inputs[2] = FieldDescriptor("denomination", "uint256", "Standard denomination {1,2,5}x10^k in quote units, minimum 0.001 quote units, leafCount 16..65536; fee-on-transfer quote fees are borne by the recipient; if the quote issuer pauses/freezes the vault the claim window does not extend", quoteDecimals);
+        m.inputs[2] = FieldDescriptor("denomination", "uint256", "{1,2,5}x10^k, min 0.001, leaves 16..65536; transfer fee borne by recipient; issuer pause does not extend window", quoteDecimals);
         m.inputs[3] = FieldDescriptor("leafCount", "uint256", "Eligible leaves (>=16)", 0);
         m.outputs = new FieldDescriptor[](1);
         m.outputs[0] = FieldDescriptor("epochId", "uint256", "New epoch id", 0);
         schema.methods[1] = m;
-        m = _simple("vetoEpoch", "Guardian: veto during 1-day challenge period.", true, 1);
+        m = _simple("vetoEpoch", "Guardian veto (challenge period).", true, 1);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         schema.methods[2] = m;
-        m = _simple("closeEpoch", "Anyone: after deadline return unclaimed reserve.", true, 1);
+        m = _simple("closeEpoch", "Return unclaimed reserve after deadline.", true, 1);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         schema.methods[3] = m;
-        m = _simple("sync", "Anyone: recognise arrived tax revenue.", true, 0);
+        m = _simple("sync", "Recognise arrived revenue.", true, 0);
         m.outputs = new FieldDescriptor[](1);
-        m.outputs[0] = FieldDescriptor("delta", "uint256", "Newly recognised revenue in quote units", quoteDecimals);
+        m.outputs[0] = FieldDescriptor("delta", "uint256", "New revenue", quoteDecimals);
         schema.methods[4] = m;
-        m = _simple("claimDigest", "EIP-712 digest an ephemeral key signs (typed data, domain VeilVault/1).", false, 2);
+        m = _simple("claimDigest", "EIP-712 digest to sign (VeilVault/1).", false, 2);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("stealthRecipient", "address", "Stealth recipient", 0);
         m.outputs = new FieldDescriptor[](1);
-        m.outputs[0] = FieldDescriptor("digest", "bytes32", "Digest to sign with the ephemeral key", 0);
+        m.outputs[0] = FieldDescriptor("digest", "bytes32", "Digest", 0);
         schema.methods[5] = m;
-        m = _simple("nullifierOf", "Nullifier for an ephemeral key in an epoch.", false, 2);
+        m = _simple("nullifierOf", "Nullifier for ephemeral.", false, 2);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         m.inputs[1] = FieldDescriptor("ephemeral", "address", "Ephemeral key", 0);
         m.outputs = new FieldDescriptor[](1);
-        m.outputs[0] = FieldDescriptor("nullifier", "bytes32", "Nullifier for the ephemeral key in the epoch", 0);
+        m.outputs[0] = FieldDescriptor("nullifier", "bytes32", "Nullifier", 0);
         schema.methods[6] = m;
-        m = _simple("unallocated", "Revenue not reserved for an epoch.", false, 0);
+        m = _simple("unallocated", "Unreserved revenue.", false, 0);
         m.outputs = new FieldDescriptor[](1);
-        m.outputs[0] = FieldDescriptor("unallocated", "uint256", "Unallocated revenue in quote units", quoteDecimals);
+        m.outputs[0] = FieldDescriptor("unallocated", "uint256", "Unallocated", quoteDecimals);
         schema.methods[7] = m;
-        m = _simple("rotateOperator", "Guardian: rotate a lost/compromised operator.", true, 1);
+        m = _simple("rotateOperator", "Guardian: rotate operator.", true, 1);
         m.inputs[0] = FieldDescriptor("newOperator", "address", "New operator", 0);
         schema.methods[8] = m;
-        m = _simple("rotateGuardian", "Guardian: propose guardian rotation; pending guardian must accept.", true, 1);
+        m = _simple("rotateGuardian", "Guardian: propose rotation.", true, 1);
         m.inputs[0] = FieldDescriptor("newGuardian", "address", "New guardian", 0);
         schema.methods[9] = m;
-        schema.methods[10] = _simple("acceptGuardian", "Pending guardian: accept rotation (two-step, 7-day expiry).", true, 0);
-        m = _simple("emergencyCloseEpoch", "Guardian: emergency-close an epoch; unclaimed reserve returns.", true, 1);
+        schema.methods[10] = _simple("acceptGuardian", "Pending guardian: accept (7-day expiry).", true, 0);
+        m = _simple("emergencyCloseEpoch", "Guardian: emergency-close epoch.", true, 1);
         m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
         schema.methods[11] = m;
-        schema.methods[12] = _simple("cancelGuardianRotation", "Guardian: cancel a pending guardian rotation.", true, 0);
+        schema.methods[12] = _simple("cancelGuardianRotation", "Guardian: cancel rotation.", true, 0);
+        m = _simple("leafOf", "Merkle leaf for ephemeral.", false, 2);
+        m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
+        m.inputs[1] = FieldDescriptor("ephemeral", "address", "One-time eligibility key", 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("leaf", "bytes32", "Leaf hash", 0);
+        schema.methods[13] = m;
+        schema.methods[14] = _view("domainSeparator", "EIP-712 domain separator.", "domainSeparator", "bytes32", 0);
+        schema.methods[15] = _view("chainNow", "Chain timestamp anchor.", "timestamp", "uint256", 0);
+        schema.methods[16] = _view("description", "Fee/recipients/roles/totals.", "description", "string", 0);
+        m = _simple("isStandardDenomination", "Is standard tier?", false, 1);
+        m.inputs[0] = FieldDescriptor("denomination", "uint256", "Denomination", quoteDecimals);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor("standard", "bool", "Is standard", 0);
+        schema.methods[17] = m;
+        schema.methods[18] = _view("minDenomination", "Minimum denomination.", "minDenomination", "uint256", quoteDecimals);
+        m = _simple("epochs", "Epoch record by id.", false, 1);
+        m.inputs[0] = FieldDescriptor("epochId", "uint256", "Epoch id", 0);
+        m.outputs = new FieldDescriptor[](8);
+        m.outputs[0] = FieldDescriptor("root", "bytes32", "Root", 0);
+        m.outputs[1] = FieldDescriptor("dataHash", "bytes32", "Leaf list hash", 0);
+        m.outputs[2] = FieldDescriptor("denomination", "uint256", "Denomination", quoteDecimals);
+        m.outputs[3] = FieldDescriptor("leafCount", "uint256", "Leaves", 0);
+        m.outputs[4] = FieldDescriptor("claimedCount", "uint256", "Claimed", 0);
+        m.outputs[5] = FieldDescriptor("claimStart", "uint256", "Claim start", 0);
+        m.outputs[6] = FieldDescriptor("deadline", "uint256", "Deadline", 0);
+        m.outputs[7] = FieldDescriptor("closed", "bool", "Closed", 0);
+        schema.methods[19] = m;
+        schema.methods[20] = _view("operator", "Epoch operator (knows mapping).", "operator", "address", 0);
+        schema.methods[21] = _view("guardian", "Guardian (veto/close/rotate).", "guardian", "address", 0);
+        schema.methods[22] = _view("epochCount", "Epochs opened.", "epochCount", "uint256", 0);
+        schema.methods[23] = _view("accounted", "Recognised revenue.", "accounted", "uint256", quoteDecimals);
+        schema.methods[24] = _view("totalClaimed", "Total claimed.", "totalClaimed", "uint256", quoteDecimals);
     }
+
+    function _view(string memory name, string memory desc, string memory outName, string memory outType, uint8 decimals)
+        internal pure returns (VaultMethodSchema memory m)
+    {
+        m = _simple(name, desc, false, 0);
+        m.outputs = new FieldDescriptor[](1);
+        m.outputs[0] = FieldDescriptor(outName, outType, desc, decimals);
+    }
+
 
     function _simple(string memory name, string memory desc, bool write, uint256 nInputs)
         internal pure returns (VaultMethodSchema memory m)

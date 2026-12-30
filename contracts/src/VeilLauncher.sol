@@ -601,12 +601,34 @@ contract VeilLauncher {
             "23:uint256[47]:__gap");
     }
 
+    /// @dev DEEP4 F3: the Launcher description spec renders targetRaise
+    ///      as an 18-decimal fixed-point string. targetRaise is stored
+    ///      in quote smallest units, so scale by the quote's actual
+    ///      decimals (native = 18). A quote without a readable
+    ///      decimals() falls back to the raw value (display-only;
+    ///      such a quote cannot pass the vault's denomination floor
+    ///      reads either). Scaling up saturates at the raw value on
+    ///      overflow rather than reverting a display read.
+    function _targetRaise18() internal view returns (uint256) {
+        if (quoteToken == address(0)) return targetRaise;
+        (bool ok, uint256 d) = _staticUint(
+            quoteToken, abi.encodeWithSelector(IERC20.decimals.selector), 50_000);
+        if (!ok || d == 18) return targetRaise;
+        if (d < 18) {
+            uint256 factor = 10 ** (18 - d);
+            if (targetRaise > type(uint256).max / factor) return targetRaise;
+            return targetRaise * factor;
+        }
+        if (d > 77) return 0;
+        return targetRaise / (10 ** (d - 18));
+    }
+
     function description() external view returns (string memory) {
         return string.concat(
             '{"v":1,"name":"', Str.escapeJson(name),
             '","symbol":"', Str.escapeJson(symbol),
             '","quoteToken":"', Str.toHex(quoteToken),
-            '","targetRaise":"', Str.toString(targetRaise),
+            '","targetRaise":"', Str.toString(_targetRaise18()),
             unicode'","poolTokenRatio":"1000000000000000000","titleZh":"VeilVault 隐私奖励","titleEn":"VeilVault privacy rewards",',
             unicode'"summaryZh":"募资一半入池一半同交易代买按贡献分配；90% 税费进金库做统一面额隐私奖励 epoch，10% 销毁；买/卖税各 10% 共 30 天；未达标或取消全额退款。",',
             '"summaryEn":"Half the raise seeds the pool, half buys in the launch tx for pro-rata contributor claims; 90% of tax funds uniform-denomination privacy reward epochs, 10% burned; 10%/10% tax for 30 days; missed target or cancellation refunds in full."}'

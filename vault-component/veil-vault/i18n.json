@@ -113,7 +113,7 @@
     "states.riskUnverified": "Unverified",
     "states.walletConnected": "Connected",
     "states.walletRequired": "Not connected",
-    "subtitle": "Privacy-preserving rewards: 90% of tax revenue funds uniform-denomination epochs. Eligible holders claim once to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK.",
+    "subtitle": "Privacy-preserving rewards: 90% of tax revenue funds uniform-denomination epochs. Eligible holders claim once to a fresh stealth address with a Merkle proof and an ephemeral-key signature. Pseudonymous, not anonymous, not ZK, not ERC-5564 (no meta-address/announcer; operator knows the mapping).",
     "title": "VeilVault"
   },
   "zh": {
@@ -230,7 +230,7 @@
     "states.riskUnverified": "未验证",
     "states.walletConnected": "已连接",
     "states.walletRequired": "未连接",
-    "subtitle": "隐私奖励金库：90% 税费进入统一面额的奖励 epoch，合格持币者凭 Merkle 证明与一次性密钥签名，领取到全新 stealth 地址。假名领取，非匿名，非 ZK。",
+    "subtitle": "隐私奖励金库：90% 税费进入统一面额的奖励 epoch，合格持币者凭 Merkle 证明与一次性密钥签名，领取到全新 stealth 地址。假名领取，非匿名，非 ZK，非 ERC-5564（无 meta-address/announcer，operator 知映射）。",
     "title": "VeilVault"
   }
 }

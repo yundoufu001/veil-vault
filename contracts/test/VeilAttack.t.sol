@@ -1445,7 +1445,7 @@ contract VeilAttackTest {
         require(_strEq(vault.vaultUISchema().methods[6].outputs[0].fieldType, "bytes32"), "nullifier type");
         require(_strEq(vault.vaultUISchema().methods[7].outputs[0].fieldType, "uint256"), "unallocated type");
         // No method declares an approval: none performs transferFrom.
-        for (uint256 i = 0; i < 13; ++i) {
+        for (uint256 i = 0; i < vault.vaultUISchema().methods.length; ++i) {
             require(vault.vaultUISchema().methods[i].approvals.length == 0, "no approvals anywhere");
         }
     }
