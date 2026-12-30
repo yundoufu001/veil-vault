@@ -119,6 +119,7 @@ function readZipEntries(zipPath) {
   if (off === 0xffffffff || cdSize === 0xffffffff) throw new Error("zip64 rejected");
   if (off + cdSize !== eocd) throw new Error("central directory does not end at end-of-central-directory");
   const entries = new Map();
+  const seenLower = new Set(); // VERIFY low (v18): Windows case-fold dupes
   let total = 0;
   for (let n = 0; n < count; n++) {
     if (off + 46 > eocd || buf.readUInt32LE(off) !== 0x02014b50) throw new Error("bad central directory");
@@ -140,6 +141,10 @@ function readZipEntries(zipPath) {
       throw new Error(`unsafe zip entry name ${JSON.stringify(name)}`);
     }
     if (entries.has(name)) throw new Error(`duplicate zip entry ${name}`);
+    if (seenLower.has(name.toLowerCase())) {
+      throw new Error(`case-insensitive duplicate zip entry ${name}`);
+    }
+    seenLower.add(name.toLowerCase());
     if (flags & 0x1) throw new Error(`encrypted zip entry ${name}`);
     if (diskStart !== 0) throw new Error(`multi-disk zip entry ${name}`);
     if (compSize === 0xffffffff || rawSize === 0xffffffff || localOff === 0xffffffff) {
@@ -162,6 +167,16 @@ function readZipEntries(zipPath) {
     const localName = buf.toString("utf8", localOff + 30, localOff + 30 + lNameLen);
     if (localName !== name) throw new Error(`local/central name mismatch: ${localName} != ${name}`);
     if (lMethod !== method || (lFlags & 0x1)) throw new Error(`local/central header mismatch ${name}`);
+    // VERIFY low (v18): without a data descriptor, local CRC/sizes must
+    // agree with central; extractors that trust local must not diverge.
+    if (!(lFlags & 0x8)) {
+      const lCrc = buf.readUInt32LE(localOff + 14);
+      const lComp = buf.readUInt32LE(localOff + 18);
+      const lRaw = buf.readUInt32LE(localOff + 22);
+      if (lCrc !== crc || lComp !== compSize || lRaw !== rawSize) {
+        throw new Error(`local/central CRC/size mismatch ${name}`);
+      }
+    }
     // Data-descriptor flag (bit 3) zeroes local sizes; the central
     // sizes used here are authoritative either way.
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
@@ -200,8 +215,12 @@ function driftCheck(zipPath) {
     const entries = readZipEntries(zipAbs);
     const srcDir = path.resolve(compareSource);
     const walk = (dir, rel) => fs.readdirSync(dir, { withFileTypes: true })
-      .flatMap((e) => e.isDirectory() ? walk(path.join(dir, e.name), `${rel}${e.name}/`)
-        : [`${rel}${e.name}`]);
+      .flatMap((e) => {
+        // VERIFY low (v18): never follow source symlinks in drift compare.
+        if (e.isSymbolicLink()) throw new Error(`symlink in compare source: ${rel}${e.name}`);
+        return e.isDirectory() ? walk(path.join(dir, e.name), `${rel}${e.name}/`)
+          : [`${rel}${e.name}`];
+      });
     const sourceNames = new Set();
     for (const rel of walk(srcDir, "")) {
       const entryName = zipPrefix + rel;

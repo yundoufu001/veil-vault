@@ -87,6 +87,15 @@ contract VeilLauncherFactory {
                 || creator == pairedVaultFactory || creator == address(beacon)
                 || creator == pairedBeacon
                 || (c.quoteToken != address(0) && c.operator == c.quoteToken)
+                // C1 (VERIFY, v18): quote as guardian/creator/hub/either
+                // factory/either beacon can never launch (vault init
+                // rejects guardian == quote); reject before the raise.
+                || (c.quoteToken != address(0) && (
+                    c.quoteToken == guardian || c.quoteToken == creator
+                    || c.quoteToken == hub || c.quoteToken == address(this)
+                    || c.quoteToken == pairedVaultFactory
+                    || c.quoteToken == address(beacon)
+                    || c.quoteToken == pairedBeacon))
         ) revert InvalidData();
         _precheck(c);
         bytes memory init = abi.encodeCall(VeilLauncher.initialize, (hub, creator, guardian, pairedVaultFactory, c));
@@ -279,6 +288,13 @@ contract VeilVaultFactory {
         // an epoch.
         if (operator == hub || operator == address(this) || operator == launcherFactory
             || operator == address(beacon) || operator == token) revert InvalidVaultData();
+        // C1 (VERIFY, v18): quote as guardian/launcher(creator)/hub/
+        // either factory/beacon/token/operator is rejected by vault
+        // initialize; surface it here before proxy creation too.
+        if (quoteToken != address(0) && (quoteToken == guardian || quoteToken == creator
+            || quoteToken == hub || quoteToken == address(this)
+            || quoteToken == launcherFactory || quoteToken == address(beacon)
+            || quoteToken == token || quoteToken == operator)) revert InvalidVaultData();
         uint256 claimWindow = uint256(claimDays) * 1 days;
         bytes memory init = abi.encodeCall(VeilVault.initialize, (token, quoteToken, creator, operator, guardian, claimWindow));
         vault = address(new VeilBeaconProxy{salt: bytes32(uint256(uint160(token)))}(address(beacon), init));

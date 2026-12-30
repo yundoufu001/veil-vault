@@ -11,7 +11,7 @@
 // as verified. A chain mismatch renders a red warning; this component is
 // read-only, so there is no claim/contribute button here to disable.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0x14C944306F377820929744fc7372a54E13b18808";
+const EXPECTED_FACTORY_ADDRESS = "0xDe5D9EdBF86AC77edb10C67Ddadb09C493908Cb3";
 
 type LauncherProps = {
   context: Readonly<{
@@ -26,6 +26,7 @@ type LauncherProps = {
       token?: string | null;
       pool?: string | null;
       boughtTokens?: string | null;
+      chainNow?: string | null;
     }> | null;
   }>;
   messages: Record<string, string>;
@@ -39,10 +40,14 @@ export function Launcher({ context, messages }: LauncherProps) {
   // A snapshot whose launched/cancelled reads are missing is unknown,
   // not "raising"; a passed saleDeadline without launch means refunds
   // are open (contract refund gate), not a live raise.
+  // VERIFY low (v18): expiry judged by on-chain chainNow(), never the
+  // viewer's clock; missing chainNow means expiry is unknown, not local.
   const deadline = snapshot?.saleDeadline != null && /^[0-9]+$/.test(String(snapshot.saleDeadline).trim())
-    ? Number(snapshot.saleDeadline) : null;
+    ? BigInt(String(snapshot.saleDeadline).trim()) : null;
+  const chainNow = snapshot?.chainNow != null && /^[0-9]+$/.test(String(snapshot.chainNow).trim())
+    ? BigInt(String(snapshot.chainNow).trim()) : null;
   const expired = snapshot?.launched === false && snapshot?.cancelled === false
-    && deadline !== null && deadline > 0 && Math.floor(Date.now() / 1000) >= deadline;
+    && deadline !== null && deadline > 0n && chainNow !== null && chainNow >= deadline;
   const status = snapshot?.launched === true ? messages.launched
     : snapshot?.cancelled === true ? messages.cancelled
     : expired ? (messages.expired ?? "Sale ended (deadline passed, not launched — refunds open)")
@@ -52,11 +57,11 @@ export function Launcher({ context, messages }: LauncherProps) {
     try {
       const r = BigInt(String(snapshot?.raised ?? "").trim());
       const t = BigInt(String(snapshot?.targetRaise ?? "").trim());
-      return t > 0n ? ` (${(Number((r * 1000n) / t) / 10).toFixed(1)}% of target)` : "";
+      return t > 0n && r >= 0n ? ` (${(Number((r * 1000n) / t) / 10).toFixed(1)}% of target)` : "";
     } catch { return ""; }
   })();
   const deadlineLabel = snapshot?.saleDeadline == null ? messages.unknown
-    : deadline !== null && deadline > 0
+    : deadline !== null && deadline > 0n
       ? `${snapshot.saleDeadline} (unix seconds)`
       : String(snapshot.saleDeadline);
   const rows: Array<[string, string]> = [
@@ -68,7 +73,6 @@ export function Launcher({ context, messages }: LauncherProps) {
     [messages.raised, snapshot?.raised != null ? `${snapshot.raised}${raisedPct}` : messages.unknown],
     [messages.targetRaise, snapshot?.targetRaise ?? messages.unknown],
     [messages.saleDeadline, deadlineLabel],
-    [messages.boughtTokens, snapshot?.boughtTokens ?? messages.unknown],
   ];
   if (snapshot?.token) rows.push([messages.token, snapshot.token]);
   if (snapshot?.pool) rows.push([messages.pool, snapshot.pool]);

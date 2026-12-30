@@ -168,6 +168,10 @@ contract VeilVault {
                 // taxed asset itself); the Portal launch path can
                 // never produce it, a clone/direct init could.
                 || (quoteToken_ != address(0) && taxToken_ == quoteToken_)
+                // C1 (VERIFY, v18): quote/tax as launcher or the vault
+                // itself is self-referential accounting (clone path).
+                || quoteToken_ == launcher_ || quoteToken_ == address(this)
+                || taxToken_ == launcher_ || taxToken_ == address(this)
         ) revert InvalidEpochParams();
         // BUG-HUNT-9: 1-day claim windows let an operator time an epoch so
         // rights expire during an outage/freeze (deadline never pauses);
@@ -187,6 +191,11 @@ contract VeilVault {
         // cancel+veto+rotateOperator into the creator). Reverting here
         // rolls back the whole launch; contributions stay refundable.
         if (_isSeparatedParty(operator_) || _isSeparatedParty(guardian_)) revert InvalidEpochParams();
+        // C1 (VERIFY, v18): quote as the launcher's creator/hub/
+        // vaultFactory (clone launcher could wire quote to a role).
+        if (quoteToken_ != address(0) && _isSeparatedPartyExQuote(quoteToken_)) {
+            revert InvalidEpochParams();
+        }
         emit VaultInitialized(taxToken_, quoteToken_, launcher_, operator_, guardian_, claimWindow_);
     }
 
@@ -602,8 +611,16 @@ contract VeilVault {
     ///      cannot act or must stay separated (creator/hub/factories),
     ///      not only the roles stored in this vault.
     function _isSeparatedParty(address a) internal view returns (bool) {
+        return _isSeparatedPartyMode(a, true);
+    }
+    /// @dev Same set minus quoteToken itself, for checking the quote.
+    function _isSeparatedPartyExQuote(address a) internal view returns (bool) {
+        return _isSeparatedPartyMode(a, false);
+    }
+    function _isSeparatedPartyMode(address a, bool includeQuote) internal view returns (bool) {
         if (
-            a == address(0) || a == launcher || a == address(this) || a == taxToken || a == quoteToken
+            a == address(0) || a == launcher || a == address(this) || a == taxToken
+                || (includeQuote && a == quoteToken)
         ) return true;
         // BUG-HUNT-10: try/catch does NOT catch Solidity's extcodesize
         // revert on a codeless launcher (found by atk10 direct-vault test).

@@ -2690,6 +2690,54 @@ contract VeilAttackTest {
             "contributor allocation to chosen recipient");
     }
 
+    // ---- C1 (VERIFY, v18): quoteToken must not equal any role/system
+    // address. Pre-fix guardian/creator == quote created a launcher whose
+    // launch always reverted in VeilVault.initialize, locking the raise
+    // until saleDeadline (up to 30 days).
+    function test_atk19_quoteEqualsGuardianRejected() public {
+        AtkERC20 q = new AtkERC20();
+        AtkPortal p2 = new AtkPortal();
+        (, VeilLauncherFactory lf2) = new AtkFactoryHelper().deploy(address(p2), address(q));
+        VeilConfig memory c = _config(keccak256("atk19qguard"), 1600 ether);
+        c.quoteToken = address(q);
+        avm.prank(creator);
+        avm.expectRevert();
+        p2.newLauncher{value: 0.005 ether}(address(lf2), abi.encode(c));
+    }
+    function test_atk19_quoteEqualsCreatorRejected() public {
+        AtkERC20 q = new AtkERC20();
+        avm.deal(address(q), 1 ether);
+        VeilConfig memory c = _config(keccak256("atk19qcreator"), 1600 ether);
+        c.quoteToken = address(q);
+        avm.prank(address(q));
+        avm.expectRevert();
+        portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+    }
+    function test_atk19_quoteEqualsSystemRejected() public {
+        address[5] memory bad = [address(portal), address(vaultFactory),
+            address(launcherFactory), address(launcherFactory.beacon()),
+            address(vaultFactory.beacon())];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            VeilConfig memory c = _config(keccak256(abi.encode("atk19qsys", i)), 1600 ether);
+            c.quoteToken = bad[i];
+            avm.prank(creator);
+            avm.expectRevert();
+            portal.newLauncher{value: 0.005 ether}(address(launcherFactory), abi.encode(c));
+        }
+    }
+    function test_atk19_vaultQuoteEqualsLauncherOrCreatorRejected() public {
+        (VeilLauncher launcher,) = _launch(keccak256("atk19vaultq"), 3 ether);
+        AtkERC20 tax = new AtkERC20();
+        address[4] memory bad = [address(launcher), creator, address(portal), address(vaultFactory)];
+        address beaconAddr = address(vaultFactory.beacon());
+        for (uint256 i = 0; i < bad.length; ++i) {
+            bytes memory init = abi.encodeCall(VeilVault.initialize,
+                (address(tax), bad[i], address(launcher), operator, guardian, 7 days));
+            avm.expectRevert();
+            new VeilBeaconProxy(beaconAddr, init);
+        }
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.

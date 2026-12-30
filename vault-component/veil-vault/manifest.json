@@ -1,22 +1,22 @@
 {
-  "artifactId": "vaultui_veil-vault_01MAZZYQC5K9DMNGQST99SV7BN",
+  "artifactId": "vaultui_veil-vault_01MB2A8K34GK1DP1ZKPPBF8QBV",
   "name": "VeilVault",
   "match": {
     "bindings": [
       {
         "chainId": 97,
-        "factoryAddress": "0xB4422CECBF45E1fa3Dfc633715C9E9cCBC147c5E",
+        "factoryAddress": "0x26848999b971Bf7EcB78f344e757F6d75aC9d8EA",
         "tokenAddresses": [
-          "0x1F052429480fd6cf34B07bCEf231553586f77777"
+          "0x2F3a9F59069348028fE0efe8AA15C9970a887777"
         ],
         "externalContracts": [
           {
-            "address": "0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d",
-            "label": "VeilVault v17 deployment pin (EXPECTED_VAULT_ADDRESS clone-vault defence)"
+            "address": "0xFe8DA9F22899BeBF1652762c661B2D60e0828227",
+            "label": "VeilVault v18 deployment pin (EXPECTED_VAULT_ADDRESS clone-vault defence)"
           },
           {
-            "address": "0x0DbDa49Adb7b39f72163a354249A411b2e3838fd",
-            "label": "VeilLauncher v17 (read-only vaultFactory/token provenance reads)"
+            "address": "0xcB5E2c383CAc318A4f00EAAc87088Ec01610DA1c",
+            "label": "VeilLauncher v18 (read-only vaultFactory/token provenance reads)"
           }
         ]
       }

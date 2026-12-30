@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xB4422CECBF45E1fa3Dfc633715C9E9cCBC147c5E";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x1F052429480fd6cf34B07bCEf231553586f77777"];
+const EXPECTED_FACTORY_ADDRESS = "0x26848999b971Bf7EcB78f344e757F6d75aC9d8EA";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x2F3a9F59069348028fE0efe8AA15C9970a887777"];
 // BUG-HUNT-17C: pin the vault itself, like factory/token above. The
 // vault check previously stayed "unverified" while claim remained
 // enabled, and factory/token checks compared host-supplied strings:
@@ -41,9 +41,9 @@ const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x1F052429480fd6cf34B07bCEf231553586f77
 // ephemeral->stealth link from a claim signed against the clone.
 // This artifact is already deployment-pinned (chain/factory/token);
 // the vault pin completes it. Update with manifest on every redeploy.
-const EXPECTED_VAULT_ADDRESS = "0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d";
+const EXPECTED_VAULT_ADDRESS = "0xFe8DA9F22899BeBF1652762c661B2D60e0828227";
 // Declared in manifest externalContracts (read-only provenance reads).
-const EXPECTED_LAUNCHER_ADDRESS = "0x0DbDa49Adb7b39f72163a354249A411b2e3838fd";
+const EXPECTED_LAUNCHER_ADDRESS = "0xcB5E2c383CAc318A4f00EAAc87088Ec01610DA1c";
 
 type EpochPhase = "none" | "challenge" | "open" | "closed" | "ended" | "exhausted";
 type EpochInfo = { denomination: bigint; leafCount: bigint; claimedCount: bigint; claimStart: bigint; deadline: bigint; closed: boolean };
@@ -740,19 +740,19 @@ export default function VeilVault(_props: VaultComponentProps) {
             <div className="mt-3 grid min-w-0 [&>*]:min-w-0 gap-3 sm:grid-cols-2">
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.epochId")}</span>
-                <Input value={epochIdInput} onChange={(event) => { setEpochIdInput(event.target.value); setSignature(""); setPreviewConfirmed(false); }} inputMode="numeric" className="min-w-0" />
+                <Input value={epochIdInput} onChange={(event) => { setEpochIdInput(event.target.value.slice(0, 78)); setSignature(""); setPreviewConfirmed(false); }} inputMode="numeric" className="min-w-0" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.ephemeral")}</span>
-                <Input value={ephemeral} onChange={(event) => { setEphemeral(event.target.value); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
+                <Input value={ephemeral} onChange={(event) => { setEphemeral(event.target.value.slice(0, 66)); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.ephemeralPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.stealth")}</span>
-                <Input value={stealth} onChange={(event) => { setStealth(event.target.value); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
+                <Input value={stealth} onChange={(event) => { setStealth(event.target.value.slice(0, 66)); setSignature(""); setPreviewConfirmed(false); }} placeholder={t("claim.stealthPlaceholder")} className="min-w-0 break-all" />
               </label>
               <label className="min-w-0 space-y-1">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.proof")}</span>
-                <Input value={proofInput} onChange={(event) => setProofInput(event.target.value)} placeholder={t("claim.proofPlaceholder")} className="min-w-0 break-all" />
+                <Input value={proofInput} onChange={(event) => { setProofInput(event.target.value.slice(0, 4096)); setPreviewConfirmed(false); }} placeholder={t("claim.proofPlaceholder")} className="min-w-0 break-all" />
               </label>
               <div className="min-w-0 space-y-2 rounded-[12px] border border-amber-400/40 bg-amber-400/[0.07] p-3 sm:col-span-2">
                 <div className="text-sm font-semibold text-amber-200">{t("preview.title")}</div>
@@ -790,7 +790,7 @@ export default function VeilVault(_props: VaultComponentProps) {
               </div>
               <label className="min-w-0 space-y-1 sm:col-span-2">
                 <span className="text-xs font-medium text-[#7c8899]">{t("claim.signature")}</span>
-                <Input value={signature} onChange={(event) => setSignature(event.target.value)} placeholder={t("claim.signaturePlaceholder")} disabled={!previewConfirmed} className="min-w-0 break-all" />
+                <Input value={signature} onChange={(event) => setSignature(event.target.value.slice(0, 200))} placeholder={t("claim.signaturePlaceholder")} disabled={!previewConfirmed} className="min-w-0 break-all" />
               </label>
             </div>
             <div className="mt-3 flex min-w-0 flex-wrap gap-2">

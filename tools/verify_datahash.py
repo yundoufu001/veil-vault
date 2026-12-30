@@ -415,7 +415,14 @@ def self_test(legacy_file=None):
           legacy_data_hash(leaves) != h_verify)
 
     if legacy_file:
-        doc = json.load(open(legacy_file, encoding="utf-8"))
+        # VERIFY low (v18): strict loader + leaf bound, same as main path.
+        doc = load_json_strict(legacy_file)
+        if not isinstance(doc, dict) or not isinstance(doc.get("leaves"), list) \
+                or not (0 < len(doc["leaves"]) <= 65536):
+            check("legacy file leaves bounded list", False)
+            failed = [n for n, ok in checks if not ok]
+            print(f"self-test: {len(checks) - len(failed)}/{len(checks)} PASS, FAILED: {failed}")
+            return 1
         file_hash = (doc.get("dataHash") or doc.get("data_hash") or "").lower()
         check(f"legacy file {legacy_file}: no ruleVersion (pre-v1 format)",
               not doc.get("ruleVersion"))

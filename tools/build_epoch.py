@@ -88,6 +88,10 @@ def addr_bytes(a: str) -> bytes:
 
 
 def leaf(chain_id: int, vault: str, epoch_id: int, ephemeral: str) -> bytes:
+    # VERIFY low (v18): clean ValueError, not a to_bytes traceback.
+    for _v, _n in ((chain_id, "chainId"), (epoch_id, "epochId")):
+        if isinstance(_v, bool) or not isinstance(_v, int) or not (0 < _v < 2 ** 256):
+            raise ValueError(f"{_n} must be an integer in (0, 2**256)")
     enc = (
         chain_id.to_bytes(32, "big")
         + bytes(12) + addr_bytes(vault)
@@ -216,8 +220,8 @@ def build(inp: dict) -> dict:
     chain_id = strict_int(inp["chainId"], "chainId")
     epoch_id = strict_int(inp["epochId"], "epochId")
     snapshot_block = strict_int(inp["snapshotBlock"], "snapshotBlock")
-    if chain_id <= 0 or epoch_id <= 0:
-        raise ValueError("chainId/epochId must be positive")
+    if chain_id <= 0 or epoch_id <= 0 or chain_id >= 2 ** 256 or epoch_id >= 2 ** 256:
+        raise ValueError("chainId/epochId must be positive and < 2**256")
     if snapshot_block < 0:
         raise ValueError("snapshotBlock must be >= 0")
     if not isinstance(inp["ruleVersion"], str) or not inp["ruleVersion"] or len(inp["ruleVersion"]) > 128:

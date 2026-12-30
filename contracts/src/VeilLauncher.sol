@@ -162,6 +162,14 @@ contract VeilLauncher {
                 || guardian_ == hub_ || guardian_ == vaultFactory_
                 || guardian_ == address(this) || creator_ == hub_
                 || creator_ == vaultFactory_ || creator_ == address(this)
+                // C1 (VERIFY, v18): quote == guardian/creator/hub/
+                // vaultFactory/this only failed in VeilVault.initialize
+                // at launch, after the raise, locking contributions
+                // until saleDeadline. Reject at creation.
+                || (c.quoteToken != address(0) && (
+                    c.quoteToken == guardian_ || c.quoteToken == creator_
+                    || c.quoteToken == hub_ || c.quoteToken == vaultFactory_
+                    || c.quoteToken == address(this)))
         ) revert InvalidConfig();
         // FINAL-A: duration bounds lived only in the factory, so a
         // clone launcher could initialise claimDays outside the
@@ -556,6 +564,10 @@ contract VeilLauncher {
     }
 
     function veilKind() external pure returns (bytes32) { return keccak256("VeilLauncher"); }
+
+    /// @notice Chain-time anchor for components (VERIFY low: launcher
+    ///         component must not judge expiry by the viewer's clock).
+    function chainNow() external view returns (uint256) { return block.timestamp; }
 
     /// @notice Storage-layout fingerprint; see VeilVault.veilStorageLayout.
     function veilStorageLayout() external pure returns (bytes32) {

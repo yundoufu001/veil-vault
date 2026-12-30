@@ -453,15 +453,19 @@ def main():
             except Exception as exc:
                 sys.exit(f"BLOCKED: claim-pending.json unreadable ({exc}); "
                          "inspect it before claiming again")
-            if isinstance(pending, dict) and pending.get("vault", "").lower() == vault_addr.lower() \
-                    and pending.get("epoch_id") == epoch_id:
+            # VERIFY low (v18): the gate applies to ANY pending record,
+            # not only same vault/epoch -- otherwise a cross-epoch run
+            # silently overwrote the previous record at checkpoint time.
+            if isinstance(pending, dict) and pending.get("tx"):
+                same_claim = (str(pending.get("vault", "")).lower() == vault_addr.lower()
+                              and pending.get("epoch_id") == epoch_id)
                 ptx = pending.get("tx", "")
                 try:
                     preceipt = w3.eth.get_transaction_receipt(ptx)
                     pstatus = preceipt.status
                 except Exception:
                     pstatus = None
-                if pstatus == 1:
+                if pstatus == 1 and same_claim:
                     sys.exit(f"BLOCKED: pending claim tx {ptx} already landed "
                              "successfully; do not claim again with this stealth")
                 if pstatus is None:
@@ -471,7 +475,7 @@ def main():
                              "never land")
                 archive = pending_path + f".bak-{time.time_ns()}"
                 os.replace(pending_path, archive)
-                print(f"previous pending claim reverted; archived record to {archive}")
+                print(f"previous pending claim {'landed (other vault/epoch)' if pstatus == 1 else 'reverted'}; archived record to {archive}")
         text = open(os.path.join(BASE, "secrets", "testnet-wallet.txt")).read()
         m = re.search(r"Private key:\s*(0x[0-9a-fA-F]{64})", text)
         if not m:
@@ -531,6 +535,13 @@ def main():
         atomic_write_json(claim_output_path, {
             "tx": h.hex(), "status": receipt.status, "stealth": stealth.address,
             "ephemeral": eph.address, "epoch_id": epoch_id, "vault": vault_addr})
+        # VERIFY low (v18): retire the pending record on success so the
+        # next epoch does not inherit (or overwrite) a landed claim.
+        try:
+            os.replace(os.path.join(BASE, "claim-pending.json"),
+                       os.path.join(BASE, f"claim-pending.json.done-{time.time_ns()}"))
+        except OSError:
+            pass
     finally:
         # Only remove our own lock: if it went stale and another run
         # broke/recreated it, unlinking theirs admits a third runner.
