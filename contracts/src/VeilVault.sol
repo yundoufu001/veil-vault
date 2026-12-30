@@ -196,6 +196,10 @@ contract VeilVault {
         if (quoteToken_ != address(0) && _isSeparatedPartyExQuote(quoteToken_)) {
             revert InvalidEpochParams();
         }
+        // DEEP D3 (2026-12-30): tax token as the launcher's creator/hub/
+        // vaultFactory (clone path) makes dispatch accounting name a
+        // system party as the taxed asset; reject like quote.
+        if (_isSeparatedPartyExTax(taxToken_)) revert InvalidEpochParams();
         emit VaultInitialized(taxToken_, quoteToken_, launcher_, operator_, guardian_, claimWindow_);
     }
 
@@ -326,9 +330,12 @@ contract VeilVault {
         uint256 minDenom = minDenomination();
         if (denomination < minDenom) revert DenominationTooSmall(denomination, minDenom);
         _sync();
-        uint256 budget = denomination * leafCount;
         uint256 cap = unallocated * MAX_EPOCH_BPS / 10000;
-        if (budget > cap) revert EpochTooLarge(budget, cap);
+        // DEEP D2: denomination * leafCount overflowed into an arithmetic
+        // panic for huge standard denominations; compare division-first
+        // so the operator gets the clean EpochTooLarge error.
+        if (denomination > cap / leafCount) revert EpochTooLarge(denomination, cap);
+        uint256 budget = denomination * leafCount;
         // BUG-HUNT-9: exact rolling window, not a fixed window. A fixed
         // 7-day counter resets at the boundary, so budgets opened either
         // side of the seam could reach ~75% of the pool inside one real
@@ -611,15 +618,20 @@ contract VeilVault {
     ///      cannot act or must stay separated (creator/hub/factories),
     ///      not only the roles stored in this vault.
     function _isSeparatedParty(address a) internal view returns (bool) {
-        return _isSeparatedPartyMode(a, true);
+        return _isSeparatedPartyMode(a, true, true);
     }
     /// @dev Same set minus quoteToken itself, for checking the quote.
     function _isSeparatedPartyExQuote(address a) internal view returns (bool) {
-        return _isSeparatedPartyMode(a, false);
+        return _isSeparatedPartyMode(a, false, true);
     }
-    function _isSeparatedPartyMode(address a, bool includeQuote) internal view returns (bool) {
+    /// @dev Same set minus taxToken itself, for checking the tax token.
+    function _isSeparatedPartyExTax(address a) internal view returns (bool) {
+        return _isSeparatedPartyMode(a, true, false);
+    }
+    function _isSeparatedPartyMode(address a, bool includeQuote, bool includeTax) internal view returns (bool) {
         if (
-            a == address(0) || a == launcher || a == address(this) || a == taxToken
+            a == address(0) || a == launcher || a == address(this)
+                || (includeTax && a == taxToken)
                 || (includeQuote && a == quoteToken)
         ) return true;
         // BUG-HUNT-10: try/catch does NOT catch Solidity's extcodesize
@@ -638,6 +650,25 @@ contract VeilVault {
         (bool okF, uint256 f) = _staticUint(
             launcher, abi.encodeWithSelector(IVeilLauncherRoles.vaultFactory.selector), 30_000);
         if (okF && a == address(uint160(f))) return true;
+        // DEEP D1: the vault factory's beacon and the paired launcher
+        // factory (and its beacon) are system parties too: rotating a
+        // guardian/operator onto them proposes a role that can never act.
+        if (okF && f != 0) {
+            address vf = address(uint160(f));
+            if (vf.code.length != 0) {
+                (bool okB, uint256 b) = _staticUint(
+                    vf, abi.encodeWithSignature("beacon()"), 30_000);
+                if (okB && a == address(uint160(b))) return true;
+                (bool okL, uint256 l) = _staticUint(
+                    vf, abi.encodeWithSignature("launcherFactory()"), 30_000);
+                if (okL && a == address(uint160(l))) return true;
+                if (okL && l != 0 && address(uint160(l)).code.length != 0) {
+                    (bool okLB, uint256 lb) = _staticUint(
+                        address(uint160(l)), abi.encodeWithSignature("beacon()"), 30_000);
+                    if (okLB && a == address(uint160(lb))) return true;
+                }
+            }
+        }
         return false;
     }
 

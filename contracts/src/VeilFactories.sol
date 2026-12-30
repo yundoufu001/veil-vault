@@ -130,6 +130,8 @@ contract VeilLauncherFactory {
                 || newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
                 || newGuardian == pairedVaultFactory || newGuardian == address(this)
                 || newGuardian == address(beacon)
+                // DEEP D1: paired vault beacon can never accept either.
+                || newGuardian == address(VeilVaultFactory(pairedVaultFactory).beacon())
         ) revert InvalidData();
         pendingGuardian = newGuardian;
         pendingGuardianExpiry = block.timestamp + 7 days;
@@ -146,7 +148,11 @@ contract VeilLauncherFactory {
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
-        if (pendingGuardian < address(0x100)) revert InvalidData(); // 15A recheck
+        if (pendingGuardian < address(0x100) || pendingGuardian == hub
+            || pendingGuardian == pairedVaultFactory || pendingGuardian == address(this)
+            || pendingGuardian == address(beacon)
+            || pendingGuardian == address(VeilVaultFactory(pairedVaultFactory).beacon())
+        ) revert InvalidData(); // 15A/DEEP-D1 recheck
         if (block.timestamp > pendingGuardianExpiry) revert InvalidData();
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
@@ -312,6 +318,8 @@ contract VeilVaultFactory {
                 || newGuardian == address(0) || newGuardian == guardian || newGuardian == hub
                 || newGuardian == launcherFactory || newGuardian == address(this)
                 || newGuardian == address(beacon)
+                // DEEP D1: paired launcher beacon can never accept either.
+                || newGuardian == address(VeilLauncherFactory(launcherFactory).beacon())
         ) revert InvalidVaultData();
         pendingGuardian = newGuardian;
         pendingGuardianExpiry = block.timestamp + 7 days;
@@ -328,7 +336,11 @@ contract VeilVaultFactory {
 
     function acceptGuardian() external {
         if (msg.sender != pendingGuardian || pendingGuardian == address(0)) revert NotGuardian(msg.sender);
-        if (pendingGuardian < address(0x100)) revert InvalidVaultData(); // 15A recheck
+        if (pendingGuardian < address(0x100) || pendingGuardian == hub
+            || pendingGuardian == launcherFactory || pendingGuardian == address(this)
+            || pendingGuardian == address(beacon)
+            || pendingGuardian == address(VeilLauncherFactory(launcherFactory).beacon())
+        ) revert InvalidVaultData(); // 15A/DEEP-D1 recheck
         if (block.timestamp > pendingGuardianExpiry) revert InvalidVaultData();
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;

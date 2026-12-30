@@ -2738,6 +2738,85 @@ contract VeilAttackTest {
         }
     }
 
+    // ---- DEEP (2026-12-30): role-matrix completion + state combos ----
+    function test_atk20_factoryGuardianRotationToPairedBeaconRejected() public {
+        address vb = address(vaultFactory.beacon());
+        address lb = address(launcherFactory.beacon());
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcherFactory.rotateGuardian(vb);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vaultFactory.rotateGuardian(lb);
+        (VeilLauncher launcher, VeilVault vault) = _launch(keccak256("atk20rot"), 3 ether);
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcher.rotateGuardian(vb);
+        avm.prank(guardian);
+        avm.expectRevert();
+        launcher.rotateGuardian(lb);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(lb);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(vb);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.rotateGuardian(address(launcherFactory));
+    }
+    function test_atk20_vaultTaxEqualsCreatorOrHubOrFactoryRejected() public {
+        (VeilLauncher launcher,) = _launch(keccak256("atk20tax"), 3 ether);
+        AtkERC20 q = new AtkERC20();
+        address[3] memory bad = [creator, address(portal), address(vaultFactory)];
+        address beaconAddr = address(vaultFactory.beacon());
+        for (uint256 i = 0; i < bad.length; ++i) {
+            bytes memory init = abi.encodeCall(VeilVault.initialize,
+                (bad[i], address(q), address(launcher), operator, guardian, 7 days));
+            avm.expectRevert();
+            new VeilBeaconProxy(beaconAddr, init);
+        }
+    }
+    function test_atk20_openEpochHugeDenominationCleanRevert() public {
+        (, VeilVault vault) = _launch(keccak256("atk20huge"), 3 ether);
+        (bool ok,) = address(vault).call{value: 100 ether}("");
+        require(ok, "fund");
+        avm.prank(operator);
+        (bool success, bytes memory ret) = address(vault).call(
+            abi.encodeCall(VeilVault.openEpoch, (keccak256("r"), keccak256("d"), 10 ** 77, 16)));
+        require(!success, "huge denomination must revert");
+        require(ret.length >= 4, "revert data present");
+        bytes4 sel;
+        assembly { sel := mload(add(ret, 32)) }
+        require(sel != bytes4(0x4e487b71), "clean error, not arithmetic panic");
+    }
+    function test_atk20_rotateOperatorVetoesChallengeEpochOnly() public {
+        (VeilVault vault, uint256 epoch1, address[] memory eph, uint256[] memory pks, bytes32[] memory proof0) =
+            _fundedEpoch(keccak256("atk20combo"), 100 ether, 1 ether);
+        avm.warp(block.timestamp + 1 days + 1); // epoch1 claimable
+        (bytes32 root2,,,) = _tree16(vault, 2, 0xB0B, 0);
+        avm.prank(operator);
+        vault.openEpoch(root2, keccak256("leaf-list-2"), 1 ether, 16);
+        address newOp = address(0xC0DE09);
+        avm.prank(guardian);
+        vault.rotateOperator(newOp); // vetoes epoch2 (challenge), not epoch1
+        (,,,,,, , bool closed2) = vault.epochs(2);
+        require(closed2, "epoch2 vetoed by rotation");
+        address stealth = address(0x57EA17);
+        vault.claim(epoch1, eph[0], stealth, proof0, _sig(pks[0], vault, epoch1, stealth));
+        require(stealth.balance == 1 ether, "epoch1 claim still pays");
+        avm.prank(guardian);
+        vault.emergencyCloseEpoch(epoch1);
+        avm.expectRevert();
+        vault.closeEpoch(epoch1);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.vetoEpoch(epoch1);
+        avm.prank(guardian);
+        avm.expectRevert();
+        vault.emergencyCloseEpoch(epoch1);
+    }
+
 }
 
 /// @dev BUG-HUNT-13B: sweeper delegate/contract stealth recipient.

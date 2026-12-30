@@ -426,7 +426,7 @@ def main():
     def deploy(name, args, label):
         art = artifact(name)
         contract = w3.eth.contract(abi=art["abi"], bytecode=art["bytecode"]["object"])
-        tx = contract.constructor(*args).build_transaction({"from": me, "gas": 7_000_000})
+        tx = contract.constructor(*args).build_transaction({"from": me, "gas": 7_800_000})
         receipt = send(tx, label)
         if not receipt.contractAddress:
             sys.exit(f"FAILED: {label} receipt has no contractAddress")
@@ -523,7 +523,7 @@ def main():
 
     launcher = w3.eth.contract(address=launcher_addr, abi=artifact("VeilLauncher")["abi"])
     call(usd, "approve", [launcher_addr, TARGET], "approve_launcher", gas=200_000)
-    call(launcher, "contributeQuote", [TARGET], "contribute_and_launch", gas=6_000_000)
+    call(launcher, "contributeQuote", [TARGET], "contribute_and_launch", gas=6_800_000)
     token = launcher.functions.token().call()
     pool = launcher.functions.pool().call()
     vault_addr, vault_factory_addr = portal.functions.getLaunchVault(token).call()

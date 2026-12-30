@@ -527,6 +527,23 @@ contract VeilLauncher {
         fees[1] = FeeConfig({feeType: FeeSlotType.DEFLATION, bps: 10000 - VAULT_SLOT_BPS, configData: ""});
     }
 
+    /// @dev DEEP D1: vault factory beacon is a system party; a guardian
+    ///      proposed there can never accept.
+    function _isVaultBeacon(address a) private view returns (bool) {
+        if (vaultFactory.code.length == 0) return false;
+        (bool ok, uint256 b) = _staticUint(
+            vaultFactory, abi.encodeWithSignature("beacon()"), 30_000);
+        if (ok && a == address(uint160(b))) return true;
+        (bool okL, uint256 l) = _staticUint(
+            vaultFactory, abi.encodeWithSignature("launcherFactory()"), 30_000);
+        if (!okL || l == 0) return false;
+        if (a == address(uint160(l))) return true;
+        if (address(uint160(l)).code.length == 0) return false;
+        (bool okLB, uint256 lb) = _staticUint(
+            address(uint160(l)), abi.encodeWithSignature("beacon()"), 30_000);
+        return okLB && a == address(uint160(lb));
+    }
+
     function rotateGuardian(address newGuardian) external nonReentrant {
         if (msg.sender != guardian) revert NotCreatorOrGuardian();
         if (
@@ -535,6 +552,7 @@ contract VeilLauncher {
                 || newGuardian == operator || newGuardian == hub || newGuardian == vaultFactory
                 || newGuardian == address(this) || (quoteToken != address(0) && newGuardian == quoteToken)
                 || (token != address(0) && newGuardian == token) // FINAL-A
+                || _isVaultBeacon(newGuardian) // DEEP D1
         ) revert InvalidConfig();
         pendingGuardian = newGuardian;
         pendingGuardianExpiry = block.timestamp + 7 days;
@@ -556,7 +574,8 @@ contract VeilLauncher {
             || pendingGuardian == hub || pendingGuardian == vaultFactory
             || pendingGuardian == address(this)
             || (quoteToken != address(0) && pendingGuardian == quoteToken)
-            || (token != address(0) && pendingGuardian == token)) revert InvalidConfig(); // 15A/FINAL-A recheck
+            || (token != address(0) && pendingGuardian == token)
+            || _isVaultBeacon(pendingGuardian)) revert InvalidConfig(); // 15A/FINAL-A/DEEP-D1 recheck
         emit GuardianRotated(guardian, pendingGuardian);
         guardian = pendingGuardian;
         pendingGuardian = address(0);
