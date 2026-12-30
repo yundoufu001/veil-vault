@@ -250,8 +250,8 @@ price $1). Native BNB quotes are also supported by the contracts.
   check-source/package/drift passed 2026-12-30 on the v21 factory binding)
 - `docs/epoch-1-leaves-v21.json` — published v21 epoch-1 leaf file (16 leaf
   hashes, root, dataHash; demo-labelled, see Epoch publication procedure);
-  `docs/epoch-1-leaves-v19.json`, `docs/epoch-1-leaves-v18.json`, `docs/epoch-1-leaves-v17.json`, `docs/epoch-1-leaves-v16.json`, `docs/epoch-1-leaves-v15.json`, `docs/epoch-1-leaves-v14.json`, `docs/epoch-1-leaves-v13.json`, `docs/epoch-1-leaves-v12.json`, `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
-  historical v19/v18/v17/v16/v15/v14/v13/v12/v11/v10/v9 files, kept for their challenge-period records
+  `docs/epoch-1-leaves-v20.json`, `docs/epoch-1-leaves-v19.json`, `docs/epoch-1-leaves-v18.json`, `docs/epoch-1-leaves-v17.json`, `docs/epoch-1-leaves-v16.json`, `docs/epoch-1-leaves-v15.json`, `docs/epoch-1-leaves-v14.json`, `docs/epoch-1-leaves-v13.json`, `docs/epoch-1-leaves-v12.json`, `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
+  historical v20/v19/v18/v17/v16/v15/v14/v13/v12/v11/v10/v9 files, kept for their challenge-period records
 - `docs/GUARDIAN-ROTATION.md` — guardian rotation runbook (four
   independent guardian registries; rotate factories, then existing
   launchers, then existing vaults, reading back `guardian()` on each)
@@ -505,3 +505,22 @@ external reads, deploy broadcast checkpoint/archive, chain-time
 anchors) and EIP-712 claim signatures (domain VeilVault/1, since
 v12; legacy personal_sign signatures from v11 and earlier do not
 verify).
+
+## Release gate (local, not yet pushed)
+
+Before pushing or handing the packages over, reconcile every hand-synced
+copy against the physical artifacts — hand-sync missed at least one copy
+in almost every round, so this is a gate, not a suggestion:
+
+```bash
+python3 tools/gate.py            # addresses/counts/zip hashes vs README live table + artifacts
+python3 tools/gate.py --canary   # plant 3 error classes in a temp copy; all must go red
+```
+
+The gate checks material numbers/addresses/zip hash+size/claimed count,
+component `EXPECTED_*` constants and manifests against the current
+deployment, App copy identity, and (in the project tree) source hashes
+across local / repo-public / optional PC trees plus previous-version
+address residue. Any new material or component copy must be registered
+in `tools/gate.py` in the same change — an unregistered copy is next
+round's stale copy.
