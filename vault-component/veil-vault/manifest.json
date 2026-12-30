@@ -5,18 +5,18 @@
     "bindings": [
       {
         "chainId": 97,
-        "factoryAddress": "0x8490635B42196b2F46901F6C812902B6C4B7e09f",
+        "factoryAddress": "0xcC459ABfB1d7f7527465F744F859E0ba531A9770",
         "tokenAddresses": [
-          "0x36c5e426DBAd5b9f7BcFcD84F260Fa90898e7777"
+          "0x874AB6f705238B7F7Ea4fA438144277e16207777"
         ],
         "externalContracts": [
           {
-            "address": "0x8e7dE1270d957300FeA6C5fEa33a52B2913Dbe99",
-            "label": "VeilVault v19 deployment pin (EXPECTED_VAULT_ADDRESS clone-vault defence)"
+            "address": "0xbC97473e1808D4453920608cdbae88290F6e3Cce",
+            "label": "VeilVault v20 deployment pin (EXPECTED_VAULT_ADDRESS clone-vault defence)"
           },
           {
-            "address": "0x4cFbFae9650708eFeaA8844aF9328f927C2B9B92",
-            "label": "VeilLauncher v19 (read-only vaultFactory/token provenance reads)"
+            "address": "0x67de955Dd4a30100Ca10513dbc37C72Ad22c86c9",
+            "label": "VeilLauncher v20 (read-only vaultFactory/token provenance reads)"
           }
         ]
       }

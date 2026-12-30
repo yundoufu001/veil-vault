@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-/// @notice Minimal upgradeable beacon + ERC1967 beacon proxy (self-written).
+/// @notice Minimal upgradeable beacon + immutable-beacon proxy (self-written;
+///         beacon address is an immutable, not an ERC-1967 slot).
 ///         Shape follows the Flap Pool Launch audit checklist: deterministic
 ///         beacon-proxy deployment, Guardian-only upgrade path through the
 ///         factory, initialize-once implementations with initializers disabled

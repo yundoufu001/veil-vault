@@ -290,6 +290,52 @@ def capped_gas_price(w3):
     return min(max(w3.eth.gas_price, 100_000_000), 50_000_000_000)
 
 
+# DEEP3 E1 root fix (deployed in v20, 2026-12-30): factory
+# gas limits were literals (7.0M, then blindly raised to 7.8M after the
+# v19 first attempt OOG'd at exactly the cap; estimate was 7,112,029).
+# Bytecode grows every fix round, so any literal is a future OOG.
+# Every paid tx now estimates first and sends estimate x 1.2, floored
+# at the caller's hint and capped so a lying RPC cannot inflate the
+# limit without bound. An estimate that reverts fails closed BEFORE
+# broadcast/checkpoint (the tx would revert anyway; no gas burned).
+GAS_MARGIN_NUM, GAS_MARGIN_DEN = 6, 5  # x1.2
+GAS_LIMIT_CAP = 15_000_000
+
+
+def gas_with_margin(estimate, floor=0):
+    """Pure: limit = max(floor, ceil(estimate * 1.2)), capped.
+
+    Raises ValueError on a non-positive/absurd estimate or when the
+    margined limit would exceed GAS_LIMIT_CAP (fail closed rather
+    than send a limit known to be under the estimate)."""
+    if isinstance(estimate, bool) or not isinstance(estimate, int) or estimate <= 0:
+        raise ValueError(f"gas estimate must be a positive int, got {estimate!r}")
+    limit = max(floor, -(-estimate * GAS_MARGIN_NUM // GAS_MARGIN_DEN))
+    if limit > GAS_LIMIT_CAP:
+        raise ValueError(
+            f"gas estimate {estimate} x1.2 = {limit} exceeds cap "
+            f"{GAS_LIMIT_CAP}; refusing to broadcast")
+    return limit
+
+
+def estimate_gas_limit(w3, tx, label):
+    """estimateGas x margin for a fully-built tx dict (floor = any
+    gas hint already in tx). SystemExit BLOCKED on estimate failure."""
+    floor = tx.get("gas") or 0
+    probe = {k: v for k, v in tx.items() if k != "gas"}
+    try:
+        estimate = w3.eth.estimate_gas(probe)
+    except Exception as exc:
+        sys.exit(f"BLOCKED: {label} estimate_gas failed before broadcast "
+                 f"({exc}); the tx would revert or the RPC is lying")
+    try:
+        limit = gas_with_margin(estimate, floor)
+    except ValueError as exc:
+        sys.exit(f"BLOCKED: {label}: {exc}")
+    print(f"{label}: estimateGas={estimate} limit={limit}")
+    return limit
+
+
 def main():
     # BUG-HUNT-VERIFY S1: deploy takes no arguments. A stray flag
     # (--dry-run/--help typo) must never fall through to a paid
@@ -408,6 +454,8 @@ def main():
         tx.pop("maxFeePerGas", None)
         tx.pop("maxPriorityFeePerGas", None)
         tx.setdefault("gasPrice", capped_gas_price(w3))
+        # DEEP3 E1: estimate x1.2 (tx["gas"] hint is only a floor).
+        tx["gas"] = estimate_gas_limit(w3, tx, label)
         signed = acct.sign_transaction(tx)
         checkpoint_pending(OUT, label, signed.hash.hex(),
                            os.path.join(BASE, "deploy-output.json"))
@@ -671,6 +719,7 @@ def main():
     tx = vault.functions.openEpoch(root, data_hash, denomination, 16).build_transaction(
         {"from": operator_addr, "gas": 500_000, "nonce": op_nonce, "chainId": 97,
          "gasPrice": capped_gas_price(w3)})
+    tx["gas"] = estimate_gas_limit(w3, tx, "open_epoch")  # DEEP3 E1
     signed = operator_acct.sign_transaction(tx)
     checkpoint_pending(OUT, "open_epoch", signed.hash.hex(),
                        os.path.join(BASE, "deploy-output.json"))

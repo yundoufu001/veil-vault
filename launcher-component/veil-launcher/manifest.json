@@ -4,7 +4,7 @@
   "artifactId": "veil-launcher",
   "name": "VeilVault Launcher",
   "chainId": 97,
-  "factoryAddress": "0xDEa15627367C5250F9631aa0c8f5624A71457c9D",
+  "factoryAddress": "0x4f9a1a3835363444f19338E8C8AFe531Ec7715C1",
   "configContract": "launcher-detail/v1",
   "surfaces": [
     "launcher-ui"
@@ -35,9 +35,9 @@
       "functionName": "token",
       "returns": "address"
     },
-    "pool": {
-      "functionName": "pool",
-      "returns": "address"
+    "boughtTokens": {
+      "functionName": "boughtTokens",
+      "returns": "uint256"
     },
     "chainNow": {
       "functionName": "chainNow",

@@ -11,7 +11,7 @@
 // as verified. A chain mismatch renders a red warning; this component is
 // read-only, so there is no claim/contribute button here to disable.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xDEa15627367C5250F9631aa0c8f5624A71457c9D";
+const EXPECTED_FACTORY_ADDRESS = "0x4f9a1a3835363444f19338E8C8AFe531Ec7715C1";
 
 type LauncherProps = {
   context: Readonly<{
@@ -24,7 +24,6 @@ type LauncherProps = {
       launched?: boolean | null;
       cancelled?: boolean | null;
       token?: string | null;
-      pool?: string | null;
       boughtTokens?: string | null;
       chainNow?: string | null;
     }> | null;
@@ -74,8 +73,8 @@ export function Launcher({ context, messages }: LauncherProps) {
     [messages.targetRaise, snapshot?.targetRaise ?? messages.unknown],
     [messages.saleDeadline, deadlineLabel],
   ];
+  if (snapshot?.boughtTokens != null) rows.push([messages.boughtTokens ?? "Tokens bought for contributors (raw units)", snapshot.boughtTokens]);
   if (snapshot?.token) rows.push([messages.token, snapshot.token]);
-  if (snapshot?.pool) rows.push([messages.pool, snapshot.pool]);
 
   return (
     <section style={{ padding: 20, border: "1px solid #484B51", borderRadius: 8, overflowWrap: "anywhere" }}>

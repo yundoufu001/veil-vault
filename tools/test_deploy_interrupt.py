@@ -89,5 +89,52 @@ check("deploy argv guard before chain access (VERIFY S1)",
 check("open_epoch pending checkpoint before broadcast",
       src.index("checkpoint_pending(OUT, \"open_epoch\"") < src.rindex("send_raw_transaction"))
 
+# DEEP3 E1: estimateGas x1.2 root fix. Negative controls: the v19
+# factory estimate (7,112,029) exceeded the old 7,000,000 literal and
+# OOG'd; the margined limit must clear it. Absurd/over-cap estimates
+# and a reverting estimate must fail closed, never fall back to a
+# literal.
+check("E1 margin clears v19 factory estimate",
+      deploy.gas_with_margin(7_112_029) == 8_534_435
+      and deploy.gas_with_margin(7_112_029) > 7_112_029 > 7_000_000)
+check("E1 floor respected", deploy.gas_with_margin(100_000, floor=500_000) == 500_000)
+for bad in (0, -1, True, 20_000_000):
+    try:
+        deploy.gas_with_margin(bad)
+        check(f"E1 bad estimate {bad!r} rejected", False)
+    except ValueError:
+        check(f"E1 bad estimate {bad!r} rejected", True)
+
+
+class _EstEth:
+    def __init__(self, value=None, exc=None):
+        self.value, self.exc, self.seen = value, exc, None
+
+    def estimate_gas(self, tx):
+        self.seen = tx
+        if self.exc:
+            raise self.exc
+        return self.value
+
+
+fake = types.SimpleNamespace(eth=_EstEth(7_112_029))
+check("E1 estimate_gas_limit margins and strips hint",
+      deploy.estimate_gas_limit(fake, {"from": "0x0", "gas": 7_800_000},
+                                "deploy_vault_factory") == 8_534_435
+      and "gas" not in fake.eth.seen)
+fake = types.SimpleNamespace(eth=_EstEth(exc=RuntimeError("execution reverted")))
+try:
+    deploy.estimate_gas_limit(fake, {"from": "0x0", "gas": 7_800_000}, "x")
+    check("E1 reverting estimate BLOCKED pre-broadcast", False)
+except SystemExit as exc:
+    check("E1 reverting estimate BLOCKED pre-broadcast",
+          "BLOCKED" in str(exc) and "estimate_gas failed" in str(exc))
+check("E1 send estimates before signing/checkpoint",
+      send_body.index("estimate_gas_limit") < send_body.index("sign_transaction")
+      < send_body.index("checkpoint_pending"))
+check("E1 open_epoch estimates before signing",
+      src.index('estimate_gas_limit(w3, tx, "open_epoch")')
+      < src.index("operator_acct.sign_transaction"))
+
 print(f"{'FAIL' if failures else 'PASS'}: {len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

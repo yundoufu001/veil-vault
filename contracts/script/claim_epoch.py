@@ -34,9 +34,7 @@ def _strict_object(pairs):
     """BUG-HUNT-17B: duplicate JSON keys are a parser differential
     (RFC 8259: behaviour unpredictable; Python last-wins, other parsers
     first-wins/reject). deploy-output/key files must not carry two
-    meanings for vault/epoch/key. NOTE: this file is deliberately NOT
-    synced to the PC before the 2026-12-30 v15 claim, which runs the
-    previous version; the strict loader rides the next full cycle."""
+    meanings for vault/epoch/key."""
     obj = {}
     for k, v in pairs:
         if k in obj:

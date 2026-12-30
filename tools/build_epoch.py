@@ -425,7 +425,10 @@ if __name__ == "__main__":
         sys.exit(f"BLOCKED: cannot parse builder input: {exc}")
     if len(sys.argv) > 2 and os.path.abspath(sys.argv[2]) == os.path.abspath(sys.argv[1]):
         sys.exit("BLOCKED: proof-packages output must not overwrite the builder input")
-    out = build(inp)
+    try:
+        out = build(inp)
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        sys.exit(f"BLOCKED: invalid builder input: {exc}")
     if len(sys.argv) > 2:  # private per-holder proof packages, never publish
         leaves_sorted = [bytes.fromhex(x[2:]) for x in out["leaves"]]
         packages = {}
