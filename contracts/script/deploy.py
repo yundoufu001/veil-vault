@@ -291,6 +291,12 @@ def capped_gas_price(w3):
 
 
 def main():
+    # BUG-HUNT-VERIFY S1: deploy takes no arguments. A stray flag
+    # (--dry-run/--help typo) must never fall through to a paid
+    # deployment, same guard claim_epoch.py got in FINAL-A.
+    if sys.argv[1:]:
+        sys.exit(f"BLOCKED: deploy.py takes no arguments, got {sys.argv[1:]!r}; "
+                 "there is no --dry-run mode")
     w3 = Web3(Web3.HTTPProvider(RPC, request_kwargs={"timeout": 30}))
     try:
         from web3.middleware import ExtraDataToPOAMiddleware

@@ -30,8 +30,8 @@ type ActionKey = "claim" | "sync";
 // check below is an extra component-side assertion for this deployment,
 // not a claim that the manifest alone binds production vaults.
 const EXPECTED_CHAIN_ID = 97;
-const EXPECTED_FACTORY_ADDRESS = "0xEE02e8030b4A4E4aDE08a5DBa49a9B5c396Addf7";
-const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x05Cd190eb561e238b44f665C644257A790487777"];
+const EXPECTED_FACTORY_ADDRESS = "0xB4422CECBF45E1fa3Dfc633715C9E9cCBC147c5E";
+const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x1F052429480fd6cf34B07bCEf231553586f77777"];
 // BUG-HUNT-17C: pin the vault itself, like factory/token above. The
 // vault check previously stayed "unverified" while claim remained
 // enabled, and factory/token checks compared host-supplied strings:
@@ -41,9 +41,9 @@ const EXPECTED_PROOF_TOKEN_ADDRESSES = ["0x05Cd190eb561e238b44f665C644257A790487
 // ephemeral->stealth link from a claim signed against the clone.
 // This artifact is already deployment-pinned (chain/factory/token);
 // the vault pin completes it. Update with manifest on every redeploy.
-const EXPECTED_VAULT_ADDRESS = "0xf79eA49D96e22267Abb90C72501d14A9e7a5a417";
+const EXPECTED_VAULT_ADDRESS = "0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d";
 // Declared in manifest externalContracts (read-only provenance reads).
-const EXPECTED_LAUNCHER_ADDRESS = "0xB96ACEBD3C1321F2B2145e30399BCDA2C7553Db6";
+const EXPECTED_LAUNCHER_ADDRESS = "0x0DbDa49Adb7b39f72163a354249A411b2e3838fd";
 
 type EpochPhase = "none" | "challenge" | "open" | "closed" | "ended" | "exhausted";
 type EpochInfo = { denomination: bigint; leafCount: bigint; claimedCount: bigint; claimStart: bigint; deadline: bigint; closed: boolean };

@@ -83,6 +83,9 @@ check("epoch-leaves archived before overwrite",
       "archive_if_exists" in src and src.index("archive_if_exists(os.path.join(BASE, \"epoch-leaves.json\")")
       < src.index("atomic_write_json(os.path.join(BASE, \"epoch-leaves.json\")"))
 check("no local-clock swap deadline", "deadline = int(time.time())" not in src)
+check("deploy argv guard before chain access (VERIFY S1)",
+      "deploy.py takes no arguments" in src
+      and src.index("sys.argv[1:]") < src.index("Web3(Web3.HTTPProvider"))
 check("open_epoch pending checkpoint before broadcast",
       src.index("checkpoint_pending(OUT, \"open_epoch\"") < src.rindex("send_raw_transaction"))
 

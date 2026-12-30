@@ -27,19 +27,19 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="sub">Pseudonymous rewards for a Flap Pool Launch tax token (not anonymous, not ZK; testnet prototype, not migrated onto Flap's official base classes, no mainnet enable obtained). Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-29 (v16): 1-day challenge period until 2026-12-30 12:09 CST, 0/16 claimed</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-30 (v17): 1-day challenge period until 2026-12-31 09:04 CST, 0/16 claimed</div></div>
 <div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
 <div class="card"><div class="k">Claims</div><div class="v" id="claims">0 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 0</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 143.575</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
 </div>
 
 <div class="cols">
 <div class="card"><h2>Live testnet contracts</h2>
-<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0xf79eA49D96e22267Abb90C72501d14A9e7a5a417" target="_blank" rel="noopener"><code>0xf79eA49D96e22267Abb90C72501d14A9e7a5a417</code></a></div>
-<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x05Cd190eb561e238b44f665C644257A790487777" target="_blank" rel="noopener"><code>0x05Cd190eb561e238b44f665C644257A790487777</code></a></div>
-<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0xB96ACEBD3C1321F2B2145e30399BCDA2C7553Db6" target="_blank" rel="noopener"><code>0xB96ACEBD3C1321F2B2145e30399BCDA2C7553Db6</code></a></div>
-<div class="row"><span>Pool</span><a href="https://testnet.bscscan.com/address/0x6eA8b305D9E3bb97C59d3562AbFE6Ae2707Ba94e" target="_blank" rel="noopener"><code>0x6eA8b305D9E3bb97C59d3562AbFE6Ae2707Ba94e</code></a></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-29 (chain 97, v16 deployment): epochCount=1, claimedCount=0/16, denomination=2.0 MockUSD, totalClaimed=0 MockUSD, revenue dispatched 175.575 MockUSD, unallocated 143.575 MockUSD; 1-day challenge period until 2026-12-30 12:09:35 CST (claimStart 1798603775), no claim yet — claiming is not open during the challenge period.</p>
+<div class="row"><span>VeilVault</span><a href="https://testnet.bscscan.com/address/0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d" target="_blank" rel="noopener"><code>0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d</code></a></div>
+<div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x1F052429480fd6cf34B07bCEf231553586f77777" target="_blank" rel="noopener"><code>0x1F052429480fd6cf34B07bCEf231553586f77777</code></a></div>
+<div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0x0DbDa49Adb7b39f72163a354249A411b2e3838fd" target="_blank" rel="noopener"><code>0x0DbDa49Adb7b39f72163a354249A411b2e3838fd</code></a></div>
+<div class="row"><span>Pool</span><a href="https://testnet.bscscan.com/address/0xcd36a3ad263773eC31030f298003ed7CC8B8A777" target="_blank" rel="noopener"><code>0xcd36a3ad263773eC31030f298003ed7CC8B8A777</code></a></div>
+<p class="note" id="live">Snapshot read on-chain 2026-12-30 (chain 97, v17 deployment): epochCount=1, claimedCount=0/16, denomination=2.0 MockUSD, totalClaimed=0 MockUSD, revenue dispatched 311.740 MockUSD, unallocated 279.740 MockUSD; 1-day challenge period until 2026-12-31 09:04:11 CST (claimStart 1798679051), no claim yet — claiming is not open during the challenge period.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
@@ -50,10 +50,10 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <div class="card"><h2>Claim (vaultUISchema: claim)</h2>
 <div class="preview" id="bindingPanel"><h2 style="font-size:16px">Binding assertions (anti-clone check)</h2>
 <div class="row"><span>Chain id</span><span id="bindChain">checking… (expected 97)</span></div>
-<div class="row"><span>Vault (pinned constant)</span><code id="bindVault">0xf79eA49D96e22267Abb90C72501d14A9e7a5a417</code></div>
+<div class="row"><span>Vault (pinned constant)</span><code id="bindVault">0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d</code></div>
 <div class="row"><span>Vault taxToken() vs pinned tax token</span><span id="bindToken">checking…</span></div>
-<div class="row"><span>Vault factory (manifest)</span><code>0xEE02e8030b4A4E4aDE08a5DBa49a9B5c396Addf7</code></div>
-<div class="row"><span>Launcher factory (manifest)</span><code>0x4b8AfE34329fBea5DB58bDaadFE6B96049C92D90</code></div>
+<div class="row"><span>Vault factory (manifest)</span><code>0xB4422CECBF45E1fa3Dfc633715C9E9cCBC147c5E</code></div>
+<div class="row"><span>Launcher factory (manifest)</span><code>0x14C944306F377820929744fc7372a54E13b18808</code></div>
 <p class="note">Factory addresses are manifest values shown for comparison and are <b>UNVERIFIED</b> in this page (no on-chain factory getter is read here) — unverified is not verified. The Flap vault component additionally pins EXPECTED_VAULT_ADDRESS (the vault above) and reads factory binding on-chain via vault.launcher() -&gt; launcher.vaultFactory(), so a clone vault is a binding mismatch blocking claim/sync. The manifest tokenAddresses entry is only a package proof input, not by itself a production binding guarantee. On any MISMATCH below, do not sign or send funds: it may be a clone lookalike vault.</p>
 <p class="danger" id="bindAlert" hidden>BINDING MISMATCH — claim preview confirmation disabled. Do not sign for this vault.</p></div>
 <label for="f-epoch">epochId · uint256</label><input id="f-epoch" value="1" inputmode="numeric">
@@ -61,24 +61,24 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <label for="f-stealth">stealthRecipient · address (fresh address)</label><input id="f-stealth" placeholder="0x…">
 <label for="f-proof">proof · bytes32[] Merkle siblings</label><input id="f-proof" disabled placeholder="[0x…, 0x…]">
 <div class="preview"><h2 style="font-size:16px">Signature confirmation preview — check every field before signing</h2>
-<div class="row"><span>Vault</span><code>0xf79eA49D96e22267Abb90C72501d14A9e7a5a417</code></div>
+<div class="row"><span>Vault</span><code>0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d</code></div>
 <div class="row"><span>Chain id</span><code>97</code></div>
 <div class="row"><span>Epoch id</span><code id="pvEpoch">1</code></div>
 <div class="row"><span>Stealth recipient</span><code id="pvStealth">—</code></div>
 <div class="row"><span>Ephemeral key</span><code id="pvEph">—</code></div>
 <div class="row"><span>claimDigest (full, locally recomputed)</span><code id="pvDigest">enter a valid epoch id and stealth address to compute the digest</code></div>
 <p class="danger">NEVER paste a private key or seed phrase into this page. Only the 65-byte signature belongs in the signature field.</p>
-<p class="note warn">EIP-712 typed-data signing (BUG-HUNT-13C, live since v12, current in v16): sign Claim(epochId, stealthRecipient) under domain VeilVault/1 (chain 97, this vault) with eth_signTypedData_v4 so the wallet renders the fields; verify vault / chain / epoch / stealth / digest above match what you intend before signing off-chain. A bare-hash / personal_sign signature will not verify. The live v16 vault verifies this EIP-712 digest; legacy personal_sign signatures (v11 and earlier) do not verify against v16.</p>
+<p class="note warn">EIP-712 typed-data signing (BUG-HUNT-13C, live since v12, current in v17): sign Claim(epochId, stealthRecipient) under domain VeilVault/1 (chain 97, this vault) with eth_signTypedData_v4 so the wallet renders the fields; verify vault / chain / epoch / stealth / digest above match what you intend before signing off-chain. A bare-hash / personal_sign signature will not verify. The live v17 vault verifies this EIP-712 digest; legacy personal_sign signatures (v11 and earlier) do not verify against v17.</p>
 <label class="check"><input type="checkbox" id="pvConfirm" disabled><span>I checked vault, chain id, epoch id, stealth recipient, ephemeral key and the full digest above, and I will only paste a signature — never a private key.</span></label></div>
 <label for="f-sig">signature · bytes (ephemeral key over claimDigest)</label><input id="f-sig" disabled placeholder="0x… (65 bytes) — enabled after preview confirmation">
 <button disabled>Preview only — wallet signing not wired in this build</button>
 <p class="note">Honest limits: pseudonymous, not anonymous, not ZK. The operator/snapshot builder knows the leaf-to-holder mapping; claim calldata carries the ephemeral key in plaintext and claim transactions are public; ephemeral/stealth are one-time on-chain, but a stealth address unrelated to the earning wallet is not enforced; stealth unlinkability also depends on funding gas without linking to a main wallet (relayer / fresh funding). A 16-leaf epoch is at most a 4-bit pseudonymity set at the start and shrinks as claims land. Demo disclosure: the 16 epoch leaves and tax-generating trades are self-generated testnet activity, not organic holders or volume. Epoch/claim figures are as of 2026-12-29 unless the live RPC read below updates them.</p>
 </div></div>
-<p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (v16 package as packaged 2026-12-29, sha256 c6b877a6…f700; FINAL-B component-source fixes after packaging are pending repackaging and check/verify re-run via tools/verify_vault_package.mjs inside the template checkout, with negative controls and zip drift checks, so the packaged zip does not yet contain those fixes; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK, and pins EXPECTED_VAULT_ADDRESS against clone vaults). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
+<p class="foot">Self-written preview UI with live read-only RPC reads (epochCount / epochs / unallocated / totalClaimed); claim signing is not wired in this build. Official Flap vault-component-template package: <a href="https://github.com/yundoufu001/veil-vault/blob/main/ui/veil-vault.zip" target="_blank" rel="noopener">ui/veil-vault.zip</a> in the code repo (v17 package as packaged 2026-12-30, sha256 898ee152…d91512; check/e2e blocking 0/package/verify via tools/verify_vault_package.mjs inside the template checkout, with negative controls and zip drift checks passed on this file; the component wires real vault reads (epoch/denomination/claimed/unallocated) and the stealth claim action via the Flap SDK, and pins EXPECTED_VAULT_ADDRESS against clone vaults). Workbench preview link pending Flap team. Claim inputs are operator-issued; holder-side tooling is out of scope for this prototype. Testnet only · zero funds · no main wallet.</p>
 </div>
 <script>
-const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0xf79eA49D96e22267Abb90C72501d14A9e7a5a417';
-const EXPECTED_CHAIN_ID=97,TAX_TOKEN='0x05Cd190eb561e238b44f665C644257A790487777';
+const RPC='https://bsc-testnet-rpc.publicnode.com',VAULT='0x08F0b65f62eeEA5a25664FbE95f7EF98F0d4ED0d';
+const EXPECTED_CHAIN_ID=97,TAX_TOKEN='0x1F052429480fd6cf34B07bCEf231553586f77777';
 let bindingMismatch=false,bindingVerified=false;
 // BUG-HUNT-12B: confirmation stays disabled until chain AND taxToken
 // binding reads have actually VERIFIED. Previously a failed/slow RPC
@@ -122,7 +122,7 @@ finally{clearTimeout(timer)}}
 async function call(data,blockTag){const res=await rpc('eth_call',[{to:VAULT,data},blockTag||'latest']);
 if(res.length<66)throw new Error('bad rpc result');return res}
 const word=(hex,i)=>BigInt('0x'+hex.slice(2+i*64,2+(i+1)*64));
-// fmt assumes an 18-decimal quote token (the v16 MockUSD); a different quote needs its decimals read on-chain before amounts are shown.
+// fmt assumes an 18-decimal quote token (the v17 MockUSD); a different quote needs its decimals read on-chain before amounts are shown.
 function fmt(wei,dp){const scale=10n**BigInt(18-dp);const rounded=(wei+scale/2n)/scale;const s=rounded.toString().padStart(dp+1,'0');return dp?s.slice(0,-dp)+'.'+s.slice(-dp):s}
 const fmtDate=ts=>new Date(Number(ts)*1000).toISOString().replace('T',' ').slice(0,16)+' UTC';
 (async()=>{try{

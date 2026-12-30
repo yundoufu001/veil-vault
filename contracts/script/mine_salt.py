@@ -27,6 +27,8 @@ def main() -> None:
     prefix = sys.argv[1] if len(sys.argv) > 1 else secrets.token_hex(16)
     if not prefix:
         sys.exit("BLOCKED: empty seed prefix would mine a publicly predictable salt")
+    if prefix.startswith("-") or not prefix.strip():
+        sys.exit("BLOCKED: seed prefix looks like a flag/blank; omit it for secret entropy")
     i = 0
     while True:
         i += 1
