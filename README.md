@@ -156,7 +156,7 @@ price $1). Native BNB quotes are also supported by the contracts.
   `launchTaxTokenV2` in the same transaction; refunds if the target is missed
 - `contracts/src/VeilVault.sol` — epochs, Merkle eligibility, nullifiers,
   stealth claims; balance-delta accounting; `vaultUISchema()`
-- `contracts/src/VeilBeacon.sol` — minimal beacon + ERC1967 beacon proxy
+- `contracts/src/VeilBeacon.sol` — minimal beacon + immutable-beacon proxy (beacon address is an immutable, not an ERC-1967 slot)
 - `contracts/src/VeilFactories.sol` — `VeilLauncherFactory` (lf-v1,
   Portal-only `newLauncher`) and `VeilVaultFactory` (pl-v1, onlyHub, checks
   the paired launcher, the 90% vault tax slot, and full supply into the pool)
@@ -230,8 +230,8 @@ price $1). Native BNB quotes are also supported by the contracts.
   check-source/package/drift passed 2026-12-30 on the v19 factory binding)
 - `docs/epoch-1-leaves-v19.json` — published v19 epoch-1 leaf file (16 leaf
   hashes, root, dataHash; demo-labelled, see Epoch publication procedure);
-  `docs/epoch-1-leaves-v16.json`, `docs/epoch-1-leaves-v15.json`, `docs/epoch-1-leaves-v14.json`, `docs/epoch-1-leaves-v13.json`, `docs/epoch-1-leaves-v12.json`, `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
-  historical v16/v15/v14/v13/v12/v11/v10/v9 files, kept for their challenge-period records
+  `docs/epoch-1-leaves-v18.json`, `docs/epoch-1-leaves-v17.json`, `docs/epoch-1-leaves-v16.json`, `docs/epoch-1-leaves-v15.json`, `docs/epoch-1-leaves-v14.json`, `docs/epoch-1-leaves-v13.json`, `docs/epoch-1-leaves-v12.json`, `docs/epoch-1-leaves-v11.json`, `docs/epoch-1-leaves-v10.json` and `docs/epoch-1-leaves-v9.json` are the
+  historical v18/v17/v16/v15/v14/v13/v12/v11/v10/v9 files, kept for their challenge-period records
 - `docs/GUARDIAN-ROTATION.md` — guardian rotation runbook (four
   independent guardian registries; rotate factories, then existing
   launchers, then existing vaults, reading back `guardian()` on each)
@@ -301,7 +301,7 @@ BSC_TESTNET_RPC_URL=<your testnet RPC> VEIL_FORK_SALT_HEX=<freshly mined salt> f
 `VeilAttack.t.sol`, and 1 live Portal fork test in `VeilFork.t.sol`
 (fork run with a freshly mined salt via `VEIL_FORK_SALT_HEX`), plus
 `tools/test_bug17_offchain.py` for the off-chain BUG-HUNT-17 fixes
-(18/18 in this tree), `tools/test_bug_final_a_offchain.py` (48/48) for
+(18/18 in this tree), `tools/test_bug_final_a_offchain.py` (49/49) for
 the final-audit round, and `tools/test_bug15_offchain.py` /
 `tools/test_bug16_offchain.py` (28/28) for the earlier rounds.
 Offline checks that need no forge, network or template checkout
@@ -316,7 +316,7 @@ python3 tools/verify_datahash.py --self-test
 python3 tools/test_bug15_offchain.py
 python3 tools/test_bug16_offchain.py
 python3 tools/test_bug17_offchain.py   # 18/18
-python3 tools/test_bug_final_a_offchain.py   # 48/48
+python3 tools/test_bug_final_a_offchain.py   # 49/49
 python3 tools/test_deploy_interrupt.py
 ```
 
@@ -368,7 +368,7 @@ python script/deploy.py
 The script deploys both factories, creates a Launcher through the real
 Portal, mints MockUSD, launches, trades to generate tax, dispatches it into
 the vault, opens epoch 1. The epoch denomination is auto-picked as the
-largest tier (5.0 / 2.0 / 1.0 / 0.5 / 0.2 / 0.1 MockUSD) that fits the
+largest standard tier (5.0 down to 0.001 MockUSD, {1,2,5}x10^k) that fits the
 25% epoch cap at the revenue actually generated, so a reproduction may
 open at a different denomination than the v19 demo's 2.0. It writes
 `contracts/epoch-leaves.json` and `contracts/deploy-output.json`, and
