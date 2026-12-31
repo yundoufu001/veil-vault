@@ -258,7 +258,9 @@ price $1). Native BNB quotes are also supported by the contracts.
 - `docs/` — `docs/index.html` is the same read-only preview App;
   `docs/preview.png` is a self-written App preview card, not a Flap
   Workbench screenshot (the earlier duplicate `official-preview.png`
-  was removed to avoid implying otherwise).
+  was removed to avoid implying otherwise); redrawn 2026-12-31 at
+  1/16 claimed with the full stealth claim tx
+  `0xeae06f17f142b04e9e382be5f741a0a3cc481329185544cb40d2c4051e94ed37`.
 
 Standalone zip/source drift check (no template checkout needed; the
 `--zip-prefix` is required or every entry reports missing):
