@@ -27,10 +27,10 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <p class="sub">Pseudonymous rewards for a Flap Pool Launch tax token (not anonymous, not ZK; testnet prototype, not migrated onto Flap's official base classes, no mainnet enable obtained). Tax revenue funds uniform-denomination reward epochs; eligible holders claim once, to a fresh stealth address, with a Merkle proof, an ephemeral-key signature and a nullifier.</p>
 
 <div class="grid">
-<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-30 (v21): 1-day challenge period until 2026-12-31 13:09 CST, 0/16 claimed</div></div>
+<div class="card"><div class="k">Epoch</div><div class="v" id="epoch">1</div><div class="s" id="epochStatus">Snapshot 2026-12-31 (v21): challenge period ended 2026-12-31 13:09 CST, 1/16 claimed</div></div>
 <div class="card"><div class="k">Uniform denomination</div><div class="v" id="denom">2.0</div><div class="s">MockUSD per claim — same for everyone</div></div>
-<div class="card"><div class="k">Claims</div><div class="v" id="claims">0 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 0</div></div>
-<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">0.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
+<div class="card"><div class="k">Claims</div><div class="v" id="claims">1 / 16</div><div class="s" id="claimsSub">leafCount 16 · claimedCount 1</div></div>
+<div class="card"><div class="k">Total claimed</div><div class="v" id="claimed">2.000</div><div class="s" id="budget">MockUSD · epoch budget 32.0 (16 x 2.0) · unallocated 279.740</div></div>
 </div>
 
 <div class="cols">
@@ -39,7 +39,7 @@ ol{color:#c3cee2;line-height:1.65;padding-left:20px;margin:0}
 <div class="row"><span>Tax token</span><a href="https://testnet.bscscan.com/address/0x436498A8FEA5A1723F5D950b4280909a1e2D7777" target="_blank" rel="noopener"><code>0x436498A8FEA5A1723F5D950b4280909a1e2D7777</code></a></div>
 <div class="row"><span>Launcher</span><a href="https://testnet.bscscan.com/address/0xBC21193aE4066968e08646e59882a5B91bA6417C" target="_blank" rel="noopener"><code>0xBC21193aE4066968e08646e59882a5B91bA6417C</code></a></div>
 <div class="row"><span>Pool</span><a href="https://testnet.bscscan.com/address/0x60b8F7B4b061f2F0C313371874CefAE5a2ceE67d" target="_blank" rel="noopener"><code>0x60b8F7B4b061f2F0C313371874CefAE5a2ceE67d</code></a></div>
-<p class="note" id="live">Snapshot read on-chain 2026-12-30 (chain 97, v21 deployment): epochCount=1, claimedCount=0/16, denomination=2.0 MockUSD, totalClaimed=0 MockUSD, revenue dispatched 311.740 MockUSD, unallocated 279.740 MockUSD; 1-day challenge period until 2026-12-31 13:09:51 CST (claimStart 1798693791), no claim yet — claiming is not open during the challenge period.</p>
+<p class="note" id="live">Snapshot read on-chain 2026-12-31 (chain 97, v21): epochCount=1, claimedCount=1/16, denomination=2.0 MockUSD, totalClaimed=2.0 MockUSD, revenue dispatched 311.740 MockUSD, unallocated 279.740 MockUSD; challenge period ended 2026-12-31 13:09:51 CST (claimStart 1798693791); stealth claim tx 0xeae06f17f142b04e9e382be5f741a0a3cc481329185544cb40d2c4051e94ed37 (status 1, block 151627716) paid 2.0 MockUSD to stealth 0x94a1bCc73aC180400a3246fF9A186ef7Ba3fEE66.</p>
 <h2 style="margin-top:22px">How it works</h2>
 <ol><li>Flap tax token trades; 90% of tax revenue dispatches to VeilVault.</li>
 <li>Operator opens an epoch: Merkle root over one-time ephemeral keys + one uniform denomination.</li>
